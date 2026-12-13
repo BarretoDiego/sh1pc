@@ -8,6 +8,7 @@
 #include "sh_log.h"
 #include "hires_override.h"
 #include "pc_big_ipd.h"
+#include "pc_world_mesh.h"
 /* Max IPD chunk slots on PC. Largest maps (map0_s00) have ~129 chunks.
  * PSX uses 1-4 slots with streaming. PC can hold all chunks in memory. */
 #define PC_MAX_IPD_CHUNKS 256
@@ -3038,6 +3039,7 @@ void Ipd_ChunkCheckDraw(GsOT* ot, s32 arg1) // 0x80043A24
                 s32 dx  = wmChunks[i]->cellX - pcx;
                 s32 dz  = wmChunks[i]->cellZ - pcz;
                 s_pcFarSkipEligible = (dx < -1 || dx > 1 || dz < -1 || dz > 1) &&
+                                      !Pc_WorldMesh_ChunkActive(wmChunks[i]->ipdHdr) &&
                                       Pc_FarChunkSubmit(wmChunks[i]->ipdHdr);
             }
             Ipd_ChunkDraw(wmChunks[i]->ipdHdr, g_Map.positionX, g_Map.positionZ, ot, arg1);
@@ -3531,6 +3533,9 @@ void Ipd_ChunkDraw(s_IpdHeader* ipdHdr, q19_12 posX, q19_12 posZ, GsOT* ot, bool
     s_IpdModelInstance* curBufC;
     u8*                 temp_fp;
     SVECTOR*            curUnk;
+#ifdef SH_PC_PORT
+    s32                 worldMeshed;
+#endif
 
     // Convert position to geometry space.
     geomX = Q12_TO_Q8(posX);
@@ -3554,6 +3559,15 @@ void Ipd_ChunkDraw(s_IpdHeader* ipdHdr, q19_12 posX, q19_12 posZ, GsOT* ot, bool
     modelCoord.super       = NULL;
 
 #ifdef SH_PC_PORT
+    worldMeshed = Pc_WorldMesh_ChunkActive(ipdHdr);
+    if (worldMeshed)
+    {
+        memset(&modelCoord.workm, 0, sizeof(modelCoord.workm));
+        modelCoord.workm.m[0][0] = modelCoord.workm.m[1][1] = modelCoord.workm.m[2][2] = 0x1000;
+        Vw_CoordToWorldAndViewMatrices(&modelCoord, &worldMat, &viewMat);
+        Pc_WholeMapViewTransFix(&worldMat, &viewMat);
+        worldMeshed = Pc_WorldMesh_ChunkEmit(ipdHdr, &viewMat, &worldMat, ot, arg4);
+    }
     if (g_DebugCamEnabled || PC_CULL_OFF() || Pc_WholeMapDrawActive()) {
         /* Render ALL model buffers, skip subcell/spatial culling. Whole-map
          * mode needs this too: the baked subcell PVS rectangles only cover
@@ -3569,7 +3583,7 @@ void Ipd_ChunkDraw(s_IpdHeader* ipdHdr, q19_12 posX, q19_12 posZ, GsOT* ot, bool
                 for (curBufC = ipdModelBuf->modelInstances; curBufC < &ipdModelBuf->modelInstances[ipdModelBuf->modelInstanceCount]; curBufC++)
                 {
                     modelInfo.modelHdr = curBufC->modelHdr;
-                    if (modelInfo.modelHdr != NULL &&
+                    if (modelInfo.modelHdr != NULL && !worldMeshed &&
                         !(s_pcFarSkipEligible && Pc_FarModelHandled(modelInfo.modelHdr)))
                     {
                         modelCoord.workm       = curBufC->mat;
@@ -3583,6 +3597,11 @@ void Ipd_ChunkDraw(s_IpdHeader* ipdHdr, q19_12 posX, q19_12 posZ, GsOT* ot, bool
 
                 for (curUnk = ipdModelBuf->field_10; curUnk < &ipdModelBuf->field_10[ipdModelBuf->field_1]; curUnk++)
                 {
+#ifdef SH_PC_PORT
+                    if (worldMeshed && Pc_WorldMesh_HasBillboard(ipdHdr, ipdModelBuf - ipdHdr->modelBuffers,
+                                                                curUnk - ipdModelBuf->field_10))
+                        continue;
+#endif
                     switch ((s8)curUnk->pad)
                     {
                         case 0:
@@ -3607,7 +3626,7 @@ void Ipd_ChunkDraw(s_IpdHeader* ipdHdr, q19_12 posX, q19_12 posZ, GsOT* ot, bool
             for (curBufC = ipdModelBuf->modelInstances; curBufC < &ipdModelBuf->modelInstances[ipdModelBuf->modelInstanceCount]; curBufC++)
             {
                 modelInfo.modelHdr = curBufC->modelHdr;
-                if (modelInfo.modelHdr != NULL)
+                if (modelInfo.modelHdr != NULL && !worldMeshed)
                 {
                     modelCoord.workm       = curBufC->mat;
                     modelCoord.workm.t[0] += cellBoundX;
@@ -3618,6 +3637,11 @@ void Ipd_ChunkDraw(s_IpdHeader* ipdHdr, q19_12 posX, q19_12 posZ, GsOT* ot, bool
             }
             for (curUnk = ipdModelBuf->field_10; curUnk < &ipdModelBuf->field_10[ipdModelBuf->field_1]; curUnk++)
             {
+#ifdef SH_PC_PORT
+                if (worldMeshed && Pc_WorldMesh_HasBillboard(ipdHdr, ipdModelBuf - ipdHdr->modelBuffers,
+                                                            curUnk - ipdModelBuf->field_10))
+                    continue;
+#endif
                 switch ((s8)curUnk->pad)
                 {
                     case 0: Gfx_BillboardDraw(1, Q8_TO_Q12(curUnk->vx + cellBoundX), Q8_TO_Q12(curUnk->vy), Q8_TO_Q12(curUnk->vz + cellBoundZ), ot, arg4); break;
@@ -3638,7 +3662,11 @@ void Ipd_ChunkDraw(s_IpdHeader* ipdHdr, q19_12 posX, q19_12 posZ, GsOT* ot, bool
             for (curBufC = ipdModelBuf->modelInstances; curBufC < &ipdModelBuf->modelInstances[ipdModelBuf->modelInstanceCount]; curBufC++)
             {
                 modelInfo.modelHdr = curBufC->modelHdr;
-                if (modelInfo.modelHdr != NULL)
+                if (modelInfo.modelHdr != NULL
+#ifdef SH_PC_PORT
+                    && !worldMeshed
+#endif
+                    )
                 {
                     // Set model matrix.
                     modelCoord.workm = curBufC->mat;
@@ -3654,6 +3682,11 @@ void Ipd_ChunkDraw(s_IpdHeader* ipdHdr, q19_12 posX, q19_12 posZ, GsOT* ot, bool
 
             for (curUnk = ipdModelBuf->field_10; curUnk < &ipdModelBuf->field_10[ipdModelBuf->field_1]; curUnk++)
             {
+#ifdef SH_PC_PORT
+                if (worldMeshed && Pc_WorldMesh_HasBillboard(ipdHdr, ipdModelBuf - ipdHdr->modelBuffers,
+                                                            curUnk - ipdModelBuf->field_10))
+                    continue;
+#endif
                 switch ((s8)curUnk->pad) // TODO: Must be another field.
                 {
                     case 0:

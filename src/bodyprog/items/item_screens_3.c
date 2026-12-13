@@ -1237,12 +1237,15 @@ void Gfx_ItemScreens_DrawInit(u32* selectedItemId) // 0x8004F764
         {
 #ifdef SH_PC_PORT
             /* "Exit" and "Map" are also PC Options / Options row keys with
-             * different meanings, so on NTSC-J these labels take their own
-             * inventory-only lookup. The six box labels stay centred on the
-             * English one's centre; No./Name: are left-aligned. */
+             * different meanings, so whenever the UI is Shift-JIS -- an NTSC-J
+             * disc or the ja pack on any disc -- these labels take their own
+             * inventory-only lookup; without it the shared menu table turns
+             * "Exit" into the options-mode sentence and runs over "Option".
+             * The six box labels stay centred on the English one's centre;
+             * No./Name: are left-aligned. */
             const char* label = LABEL_STRS[i];
             s32         x     = LABEL_STR_POS_TABLE[i].vx;
-            if (g_GameRegion == Region_JPN)
+            if (Pc_LangSjisActive())
             {
                 const char* tr = Pc_JpnInventoryLabel(label);
                 if (tr != NULL)
