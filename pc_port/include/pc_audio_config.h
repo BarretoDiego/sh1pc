@@ -39,6 +39,11 @@ typedef struct
      *   spatialReverbFront - diffuse front/side reverb envelopment blend (default 0.25; 0 = rear-only) */
     float spatialLfe;
     float spatialReverbFront;
+    /* Optional DSP polish (conservative defaults: 0 = off):
+     *   declick           - micro-fade on voice stealing and ADPCM loop seams
+     *   modernReverbMatch - calibrate Modern FDN reverb wet level to match PSX SPUReverb */
+    int declick;
+    int modernReverbMatch;
 } PcAudioConfig;
 
 extern PcAudioConfig g_PcAudioConfig;

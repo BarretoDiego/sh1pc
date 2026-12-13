@@ -1156,6 +1156,22 @@ int main(int argc, char* argv[])
      * If the driver can't honor it, PsyCross retries without MSAA and clears
      * g_cfg_msaaSamples back to 0. */
     g_cfg_msaaSamples = g_PcConfig.msaaSamples;
+    g_PsyX_Ssao           = g_PcConfig.ssao;
+    g_PsyX_SsaoStrength   = g_PcConfig.ssaoStrength;
+    g_PsyX_SsaoRadius     = g_PcConfig.ssaoRadius;
+    g_PsyX_Bloom          = g_PcConfig.bloom;
+    g_PsyX_BloomStrength  = g_PcConfig.bloomStrength;
+    g_PsyX_BloomThreshold = g_PcConfig.bloomThreshold;
+    g_PsyX_AlphaToCoverage = g_PcConfig.alphaToCoverage;
+    g_PsyX_PostAA          = g_PcConfig.postAa;
+    g_PsyX_PostHdr         = g_PcConfig.postHdr;
+    g_PsyX_PostDither      = g_PcConfig.postDither;
+    g_PsyX_ContactShadows        = g_PcConfig.contactShadows;
+    g_PsyX_ContactShadowStrength = g_PcConfig.contactShadowStrength;
+    g_PsyX_ContactShadowLength   = g_PcConfig.contactShadowLength;
+    g_PsyX_Ssgi                  = g_PcConfig.ssgi;
+    g_PsyX_SsgiStrength          = g_PcConfig.ssgiStrength;
+    g_PsyX_LightTimer            = g_PcConfig.enableDebugLog;
     SH_LOG("MSAA: %dx", g_cfg_msaaSamples);
 
     /* Same rule as MSAA: the backend decides whether SDL builds a WGL or an EGL
@@ -1470,10 +1486,18 @@ int main(int argc, char* argv[])
                 g_PcAudioConfig.spatialLfe, g_PcAudioConfig.spatialReverbFront);
         }
         if (PcAudioConfig_UsesSoftwareSpu()) {
-            SH_LOG("Software SPU output: renderer=%d backend=%d mode=%d rate=%d bit-perfect=%d spatial=%d (lfe=%.2f rev_front=%.2f)",
+            extern void PsyX_SPUAL_ConfigureEnhancements(int declick, int modernReverbMatch);
+            extern void PsyX_SPUAL_SetReverbDepthScale(float scale);
+            PsyX_SPUAL_ConfigureEnhancements(g_PcAudioConfig.declick,
+                                             g_PcAudioConfig.modernReverbMatch);
+            if (g_PcConfig.reverbScale > 0.0f)
+                PsyX_SPUAL_SetReverbDepthScale(g_PcConfig.reverbScale);
+            SH_LOG("Software SPU output: renderer=%d backend=%d mode=%d rate=%d bit-perfect=%d spatial=%d (lfe=%.2f rev_front=%.2f) declick=%d rev_match=%d rev_scale=%.2f",
                    g_PcAudioConfig.renderer, g_PcAudioConfig.backend, g_PcAudioConfig.mode,
                    g_PcAudioConfig.rate, g_PcAudioConfig.bitPerfect, g_PcAudioConfig.spatial,
-                   g_PcAudioConfig.spatialLfe, g_PcAudioConfig.spatialReverbFront);
+                   g_PcAudioConfig.spatialLfe, g_PcAudioConfig.spatialReverbFront,
+                   g_PcAudioConfig.declick, g_PcAudioConfig.modernReverbMatch,
+                   g_PcConfig.reverbScale);
         } else {
             extern void PsyX_SPUAL_SetAdsrEnabled(int on);
             extern void PsyX_SPUAL_SetReverbDepthScale(float scale);
