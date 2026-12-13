@@ -54,6 +54,10 @@ int   Pc_SkinChara_PrepareDraw(u32 handle, PcModernDrawBinding* binding);
  * modern program for a skin handle; any other handle switches them off. */
 void  Pc_SkinChara_ApplyLighting(u32 handle, unsigned int program);
 
+/* The stock fog amount (0..127) at view-space depth z, for meshes that fog
+ * the way the game's own geometry does. */
+int   Pc_SkinChara_FogAt(int z);
+
 /* Which file HERO's replacement loads: a play-as swap's base name (HERO_CJ),
  * or NULL for HERO itself. A swap whose file is gone falls back to HERO. */
 void  Pc_SkinChara_SetHeroFile(const char* file);

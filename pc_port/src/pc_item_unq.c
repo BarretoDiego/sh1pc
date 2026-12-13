@@ -23,6 +23,10 @@ static const s_PcItemUnqEntry s_PcItemUnqTable[] =
 {
     { InvItemId_HealthDrink         , FILE_ITEM_UNQ21_TMD },
     { InvItemId_Ampoule             , FILE_ITEM_UNQ22_TMD },
+    /* The only deliberate divergence: the game's switch drops the lobby key to
+     * its UNQ20 default although UNQ40 on the disc is that key. This table only
+     * picks the modern model; the disc read still follows the game's switch. */
+    { InvItemId_LobbyKey            , FILE_ITEM_UNQ40_TMD },
     { InvItemId_HouseKey            , FILE_ITEM_UNQ41_TMD },
     { InvItemId_KeyOfLion           , FILE_ITEM_UNQ42_TMD },
     { InvItemId_KeyOfWoodman        , FILE_ITEM_UNQ43_TMD },
