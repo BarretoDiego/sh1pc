@@ -3,6 +3,7 @@
 #ifdef SH_PC_PORT
 #include "sh_log.h"
 #include "pc_config.h"
+#include "pc_world_mesh.h"
 #include "xa_player.h"
 #include "pc_msg_voice.h"
 #include "pc_dark_harry.h"
@@ -233,6 +234,7 @@ VECTOR3 g_PcFlashlightShadowWorld = { 0, 0, 0 }; /* physical flashlight WORLD po
  * behind Harry's head, the head draws again so the pulled-back swing reads as a
  * brief third-person beat instead of a headless body. */
 static s32 s_FpsSwingPull   = 0; /* Q12 */
+static s32 s_FpsAimDrop     = 0; /* Q12, + = eye lowered toward the gun hand */
 int g_PcFpsSwingHeadShow = 0;
 /* Published each FPS frame for the KP_5 tuner log: the running head-sway reference
  * (== idle-mean head-local once settled) and the instantaneous head-local. Logging
@@ -858,6 +860,7 @@ static void Pc_TpsCamera_Apply(void)
             s_fpsHeadRefValid = 0; /* re-capture the head-sway baseline on next FPS entry */
             s_fpsHeadRotValid = 0; /* re-seed the head-LOOK baseline on next FPS entry */
             s_FpsSwingPull       = 0; /* a stale pulled state would flash the head interior on FPS re-entry */
+            s_FpsAimDrop         = 0;
             g_PcFpsSwingHeadShow = 0;
         }
 
@@ -902,7 +905,18 @@ static void Pc_TpsCamera_Apply(void)
                  * tracks the lean and cancels it — the eye must ride the head fully
                  * through an aim/swing. >>8 (tau ~4s @60fps) passes the lean and idle
                  * breathing while still nulling multi-second drift. */
-                if (!s_fpsHeadRefValid)
+                /* Bone matrices are not rebuilt on the first frames after a map
+                 * load: the head still reads (0,0,0), i.e. the map's distance from
+                 * the origin. Seeding the reference there throws the eye that far
+                 * away until the low-pass catches up (tens of seconds in rooms far
+                 * from the origin, such as the hospital). */
+                if (headLocal.vx < -Q12(1.0f) || headLocal.vx > Q12(1.0f) ||
+                    headLocal.vz < -Q12(1.0f) || headLocal.vz > Q12(1.0f) ||
+                    headLocal.vy < -Q12(2.5f) || headLocal.vy > 0)
+                {
+                    s_fpsHeadRefValid = 0;
+                }
+                else if (!s_fpsHeadRefValid)
                 {
                     if (g_GameWork.gameState == GameState_InGame &&
                         g_SysWork.sysState   == SysState_Gameplay)
@@ -937,6 +951,30 @@ static void Pc_TpsCamera_Apply(void)
             tpCamPos.vz = tp_hr->position.vz + (s32)((s64)eyeLocal.vz * cYaw >> 12)
                                              - (s32)((s64)eyeLocal.vx * sYaw >> 12);
             tpCamPos.vy = tp_hr->position.vy + eyeLocal.vy;
+
+            /* From the head, a raised gun sits under the bottom of a 16:9 frame:
+             * nothing of it shows while aiming. Sink the eye toward the gun hand
+             * while a gun is up, like shouldering the weapon. Camera only: the
+             * shot is already cast from this eye's ray, and pose, hitbox and
+             * timing stay the game's. */
+            {
+                #define AIM_EYE_ABOVE_HAND Q12(0.16f)
+                #define AIM_DROP_MAX       Q12(0.24f)
+                s32 target = 0;
+
+                if (isAiming && g_SysWork.playerCombat.weaponAttack != NO_VALUE &&
+                    g_SysWork.playerCombat.weaponAttack >= WEAPON_ATTACK(EquippedWeaponId_Handgun, AttackInputType_Tap))
+                {
+                    s32 handY = Q8_TO_Q12(g_SysWork.playerBoneCoords[HarryBone_RightHand].workm.t[1]);
+                    target    = (handY - AIM_EYE_ABOVE_HAND) - tpCamPos.vy;
+                    if (target < 0)            target = 0;
+                    if (target > AIM_DROP_MAX) target = AIM_DROP_MAX;
+                }
+                s_FpsAimDrop += TIMESTEP_SCALE_30_FPS(g_DeltaTime, (target - s_FpsAimDrop) >> 2);
+                tpCamPos.vy  += s_FpsAimDrop;
+                #undef AIM_EYE_ABOVE_HAND
+                #undef AIM_DROP_MAX
+            }
 
             /* Melee arm clearance: with the eye in the head, raise/swing poses put
              * Harry's forearms right across the camera. Dolly the eye straight back
@@ -1357,6 +1395,23 @@ void Pc_FreeCam_Set(int on)
         g_SysWork.playerWork.extra.model.anim.flags |= AnimFlag_Visible;
         SH_DBG_ECHO("[FREECAM] off");
     }
+}
+
+/* Unattended QA (PSYX_CMD_AT) has no mouse to frame a shot: metres and
+ * degrees, +Y down as in the game, positive pitch looks down. */
+void Pc_FreeCam_Pose(float x, float y, float z, float yawDeg, float pitchDeg)
+{
+    if (!g_DebugCamEnabled)
+        return;
+    g_DebugCamPos.vx = Q12(x);
+    g_DebugCamPos.vy = Q12(y);
+    g_DebugCamPos.vz = Q12(z);
+    s_fcYaw   = fmodf(yawDeg * 4096.0f / 360.0f + 4096.0f, 4096.0f);
+    s_fcPitch = pitchDeg * 4096.0f / 360.0f;
+    memset(s_fcVel, 0, sizeof(s_fcVel));
+    memset(s_fcLookVel, 0, sizeof(s_fcLookVel));
+    g_PcFreeCamHudHidden = 1;
+    g_DebugFogDisabled   = 0;
 }
 
 static int Pc_FreeCam_KeyEdge(const unsigned char* ks, int sc, int slot)
@@ -2556,8 +2611,10 @@ void MainLoop(void) // 0x80032EE0
         {
             extern void Pc_ConsoleFmvUpdate(void);
             extern void Pc_ConsoleGpuBenchUpdate(void);
+            extern void Pc_ConsoleTimedUpdate(void);
             Pc_ConsoleFmvUpdate();
             Pc_ConsoleGpuBenchUpdate();
+            Pc_ConsoleTimedUpdate();
         }
 
 #endif
@@ -2584,6 +2641,7 @@ void MainLoop(void) // 0x80032EE0
             memset(s_PcPacketBufEnds[1], PC_CANARY_VAL, PC_CANARY_SIZE);
         }
         GsOUT_PACKET_P = s_PcPacketBufs[g_ActiveBufferIdx];
+        Pc_WorldMesh_BeginFrame();
 #else
         if (g_GameWork.gameState == GameState_MainLoadScreen ||
             g_GameWork.gameState == GameState_InGame)
@@ -4293,8 +4351,30 @@ void MainLoop(void) // 0x80032EE0
                 extern int  g_PsxPresentLastFrame;
                 extern void PsyX_VolFog_Composite(int worldValid);
 
-                PsyX_VolFog_Composite(g_GameWork.gameState == GameState_InGame && g_PcWorldDrawnThisFrame &&
-                                      !g_PcPickupItemActive && !g_PcMapScreenActive && !g_PsxPresentLastFrame);
+                extern void PsyX_ModernPost_AO(int worldValid);
+                extern void PsyX_ModernPost_Bloom(int worldValid);
+                const int worldValid = g_GameWork.gameState == GameState_InGame && g_PcWorldDrawnThisFrame &&
+                                       !g_PcPickupItemActive && !g_PcMapScreenActive && !g_PsxPresentLastFrame;
+
+                PsyX_ModernPost_AO(worldValid);
+                {
+                    extern void PsyX_Lighting_Apply(int worldValid, const float* upView);
+                    /* World up is -Y; its view-space direction is minus the rotation's second column. */
+                    const float upView[3] = { -GsWSMATRIX.m[0][1] / 4096.0f, -GsWSMATRIX.m[1][1] / 4096.0f,
+                                              -GsWSMATRIX.m[2][1] / 4096.0f };
+                    PsyX_Lighting_Apply(worldValid, upView);
+                }
+                PsyX_VolFog_Composite(worldValid);
+                PsyX_ModernPost_Bloom(worldValid);
+                {
+                    /* Tone curve and dither of the world alone: OT2 is drawn after it. */
+                    extern void PsyX_ModernPost_Grade(int worldValid);
+                    PsyX_ModernPost_Grade(worldValid);
+                }
+                {
+                    extern void PsyX_PostAA(int worldValid);
+                    PsyX_PostAA(worldValid);
+                }
             }
             if (g_PsyX_FrameInterp)
             {

@@ -4,8 +4,10 @@
 #include <psyq/strings.h>
 #ifdef SH_PC_PORT
 #include <stdio.h>
+#include <math.h>
 #include "sh_log.h"
 #include "pc_cheats.h"
+#include "pc_config.h"
 #endif
 
 #include "bodyprog/bodyprog.h"
@@ -95,6 +97,147 @@ void Anim_BoneInit(s_AnmHeader* anmHdr, GsCOORDINATE2* boneCoords) // 0x800445A4
 #endif
     }
 }
+
+#ifdef SH_PC_PORT
+/* Rotation of one bone between two keyframes as a quaternion slerp. The stock
+ * blend lerps the nine matrix elements, which loses length through a wide turn
+ * and shears the limb. Both keyframe matrices must be proper rotations; any
+ * other (scaled or mirrored) pair keeps the stock blend. Returns false then. */
+static bool Anim_RotationSlerp(const s8* r0, const s8* r1, q19_12 alpha, s16 out[3][3])
+{
+    float a[9], b[9], qa[4], qb[4], q[4], t, dot, w0, w1, n;
+    int   i, j, k;
+
+    if (alpha < 0 || alpha > Q12(1.0f))
+    {
+        return false;
+    }
+
+    for (i = 0; i < 9; i++)
+    {
+        a[i] = (float)((s32)r0[i] << 5) * (1.0f / 4096.0f);
+        b[i] = (float)((s32)r1[i] << 5) * (1.0f / 4096.0f);
+    }
+
+    for (k = 0; k < 2; k++)
+    {
+        const float* m = (k == 0) ? a : b;
+        float*       d = (k == 0) ? qa : qb;
+        float        det;
+
+        for (i = 0; i < 3; i++)
+        {
+            for (j = 0; j < 3; j++)
+            {
+                float dotRow = m[i * 3] * m[j * 3] + m[i * 3 + 1] * m[j * 3 + 1] + m[i * 3 + 2] * m[j * 3 + 2];
+                if (fabsf(dotRow - ((i == j) ? 1.0f : 0.0f)) > 0.06f)
+                {
+                    return false;
+                }
+            }
+        }
+        det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
+        if (det < 0.9f)
+        {
+            return false;
+        }
+
+        t = m[0] + m[4] + m[8];
+        if (t > 0.0f)
+        {
+            float s = sqrtf(t + 1.0f) * 2.0f;
+            d[0] = 0.25f * s;
+            d[1] = (m[7] - m[5]) / s;
+            d[2] = (m[2] - m[6]) / s;
+            d[3] = (m[3] - m[1]) / s;
+        }
+        else if (m[0] > m[4] && m[0] > m[8])
+        {
+            float s = sqrtf(1.0f + m[0] - m[4] - m[8]) * 2.0f;
+            d[0] = (m[7] - m[5]) / s;
+            d[1] = 0.25f * s;
+            d[2] = (m[1] + m[3]) / s;
+            d[3] = (m[2] + m[6]) / s;
+        }
+        else if (m[4] > m[8])
+        {
+            float s = sqrtf(1.0f + m[4] - m[0] - m[8]) * 2.0f;
+            d[0] = (m[2] - m[6]) / s;
+            d[1] = (m[1] + m[3]) / s;
+            d[2] = 0.25f * s;
+            d[3] = (m[5] + m[7]) / s;
+        }
+        else
+        {
+            float s = sqrtf(1.0f + m[8] - m[0] - m[4]) * 2.0f;
+            d[0] = (m[3] - m[1]) / s;
+            d[1] = (m[2] + m[6]) / s;
+            d[2] = (m[5] + m[7]) / s;
+            d[3] = 0.25f * s;
+        }
+    }
+
+    dot = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
+    if (dot < 0.0f)
+    {
+        for (i = 0; i < 4; i++)
+        {
+            qb[i] = -qb[i];
+        }
+        dot = -dot;
+    }
+
+    t = (float)alpha * (1.0f / 4096.0f);
+    if (dot > 0.9995f)
+    {
+        w0 = 1.0f - t;
+        w1 = t;
+    }
+    else
+    {
+        float theta = acosf(dot);
+        float sinT  = sinf(theta);
+        w0 = sinf((1.0f - t) * theta) / sinT;
+        w1 = sinf(t * theta) / sinT;
+    }
+    for (i = 0; i < 4; i++)
+    {
+        q[i] = w0 * qa[i] + w1 * qb[i];
+    }
+    n = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (n < 1e-6f)
+    {
+        return false;
+    }
+    for (i = 0; i < 4; i++)
+    {
+        q[i] /= n;
+    }
+
+    {
+        float w = q[0], x = q[1], y = q[2], z = q[3];
+        float m[9];
+
+        m[0] = 1.0f - 2.0f * (y * y + z * z);
+        m[1] = 2.0f * (x * y - w * z);
+        m[2] = 2.0f * (x * z + w * y);
+        m[3] = 2.0f * (x * y + w * z);
+        m[4] = 1.0f - 2.0f * (x * x + z * z);
+        m[5] = 2.0f * (y * z - w * x);
+        m[6] = 2.0f * (x * z - w * y);
+        m[7] = 2.0f * (y * z + w * x);
+        m[8] = 1.0f - 2.0f * (x * x + y * y);
+        for (i = 0; i < 3; i++)
+        {
+            for (j = 0; j < 3; j++)
+            {
+                out[i][j] = (s16)lrintf(m[i * 3 + j] * 4096.0f);
+            }
+        }
+    }
+    return true;
+}
+#endif
 
 void Anim_BoneUpdate(s_AnmHeader* anmHdr, GsCOORDINATE2* boneCoords, s32 keyframe0, s32 keyframe1, q19_12 alpha) // 0x800446D8
 {
@@ -197,6 +340,13 @@ void Anim_BoneUpdate(s_AnmHeader* anmHdr, GsCOORDINATE2* boneCoords, s32 keyfram
                 frame0RotationData = frame0RotData + (boneRotationDataIdx * 9);
                 frame1RotationData = frame1RotData + (boneRotationDataIdx * 9);
 
+#ifdef SH_PC_PORT
+                if (g_PcConfig.animSlerp && keyframe0 != keyframe1 &&
+                    Anim_RotationSlerp(frame0RotationData, frame1RotationData, alpha, curBoneCoord->coord.m))
+                {
+                    continue;
+                }
+#endif
                 // Interpolate rotation matrix.
                 for (i = 0; i < 3; i++)
                 {

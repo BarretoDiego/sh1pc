@@ -20,6 +20,7 @@
 
 #ifdef SH_PC_PORT
 #include "sh_log.h"
+#include "pc_grip.h"
 /* The upstream merge moved the paper-map state machines here from
  * bodyprog_80085D78.c (Event_MapTake/func_800867B4, same PSX addresses);
  * the PC fixes below must live in THIS copy — the old one is dead code.
@@ -1233,6 +1234,9 @@ void Event_ItemTake(e_InvItemId itemId, s32 itemCount, e_EventFlag eventFlagIdx,
         case EventState_TakeItem:
             // "Yes" selected.
             Event_InvItemCmd(InvItemCmd_AddItem, itemId, itemCount, false);
+#ifdef SH_PC_PORT
+            Pc_GripPickup(itemId);
+#endif
             SysWork_StateStepIncrement(1);
 
         default: // `EventState_DontTakeItem`
@@ -1361,6 +1365,9 @@ void Event_PaperMapTake(s32 paperMapFlagIdx, e_EventFlag eventFlagIdx, s32 mapMs
             break;
 
         case 4:
+#ifdef SH_PC_PORT
+            Pc_GripPickup(PC_GRIP_MAP);
+#endif
             paperMapFlagIdxCpy                                         = paperMapFlagIdx >> 5;
             ((s32*)&g_SavegamePtr->paperMapFlags)[paperMapFlagIdxCpy] |= 1 << (paperMapFlagIdx & 0x1F); // TODO: Maybe union?
 

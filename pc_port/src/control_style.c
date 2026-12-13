@@ -23,6 +23,8 @@
 int g_ControlStyle = ControlStyle_Classic;
 int g_OtsSide      = 1; /* +1 = right shoulder, -1 = left */
 int g_PcFpsCam     = 0; /* 1 = First Person camera active (a subset of g_DebugThirdPersonCam) */
+/* Where key_first_person returns to: the last camera that was not first person. */
+static int s_NonFpsStyle = ControlStyle_Ots;
 
 /* Set when entering TPS/OTS from classic so the orbit camera reseeds behind Harry
  * (read + cleared in Pc_TpsCamera_Apply) instead of popping from a stale pose. */
@@ -68,6 +70,8 @@ void Pc_ControlStyleSet(int style)
     g_DebugThirdPersonCam = (style == ControlStyle_Tps || style == ControlStyle_Ots ||
                              style == ControlStyle_Fps);
     g_PcFpsCam            = (style == ControlStyle_Fps);
+    if (style != ControlStyle_Fps)
+        s_NonFpsStyle = style;
 
     /* Swap the active control scheme (classic vs alternate-camera binds) to match
      * the new camera mode; the input layer picks up the new mappings next frame. */
@@ -85,6 +89,15 @@ void Pc_ControlStyleSet(int style)
     /* Persist so the choice survives a restart and the launcher reflects it.
      * Mouse capture is managed per-frame in Pc_ControlStyleUpdate. */
     PcConfig_SaveKeyValue("control_style", Pc_ControlStyleId(style));
+    g_PcConfig.firstPerson = (style == ControlStyle_Fps);
+    PcConfig_SaveKeyValue("first_person", g_PcConfig.firstPerson ? "1" : "0");
+}
+
+void Pc_ControlStyleToggleFirstPerson(void)
+{
+    int next = (g_ControlStyle == ControlStyle_Fps) ? s_NonFpsStyle : ControlStyle_Fps;
+    Pc_ControlStyleSet(next);
+    SH_DBG_ECHO("[CTRLSTYLE] First person -> %s", Pc_ControlStyleId(next));
 }
 
 /* Publish "id:Label|id:Label|..." so the launcher dropdown lists this build's
@@ -114,6 +127,10 @@ void Pc_ControlStyleInit(void)
     int style = g_PcConfig.controlStyle;
     if (style < 0 || style >= Pc_ControlStyleCount())
         style = ControlStyle_Classic;
+    if (style != ControlStyle_Fps)
+        s_NonFpsStyle = style;
+    if (g_PcConfig.firstPerson)
+        style = ControlStyle_Fps;
 
     g_ControlStyle        = style;
     g_DebugThirdPersonCam = (style == ControlStyle_Tps || style == ControlStyle_Ots ||
@@ -249,6 +266,23 @@ void Pc_ControlStyleUpdate(void)
     }
     prevKey = curKey;
     prevPad = curPad;
+
+    {
+        static SDL_Scancode scFp     = SDL_SCANCODE_UNKNOWN;
+        static int          fpRes    = 0; /* g_PcBindsGen + 1 when resolved */
+        static int          prevFp   = 0;
+        int                 curFp;
+
+        if (fpRes != g_PcBindsGen + 1)
+        {
+            scFp  = (SDL_Scancode)BindInput_Code(g_PcConfig.keyFirstPerson);
+            fpRes = g_PcBindsGen + 1;
+        }
+        curFp = keys ? BindInput_CodeHeld((int)scFp) : 0;
+        if (inGameplay && curFp && !prevFp)
+            Pc_ControlStyleToggleFirstPerson();
+        prevFp = curFp;
+    }
 
     /* Menus, the map, subtitles and messages answer to the scheme of the camera
      * in use, the one the bind panel shows. They used to drop to the classic

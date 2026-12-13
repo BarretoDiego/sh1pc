@@ -8,6 +8,7 @@
 #include "main/fsqueue.h"
 #ifdef SH_PC_PORT
 #include "pc_skin_chara.h"
+#include "pc_grip.h"
 #endif
 
 s8* D_800C15B0;
@@ -428,6 +429,8 @@ void func_80045534(s_Skeleton* skel, GsOT* ot, s32 arg2, GsCOORDINATE2* boneCoor
         {
             Vw_CoordToWorldAndViewMatrices(&boneCoords[(u8)curBone->bone.idx], &worldMat, &viewMat);
 #ifdef SH_PC_PORT
+            if (boneCoords == g_SysWork.playerBoneCoords)
+                Pc_GripBone((u8)curBone->bone.idx, &worldMat, &viewMat);
             if (drawScale != Q12(1.0f))
             {
                 Pc_BoneMatrixScale(&worldMat, &rootWorld, drawScale);

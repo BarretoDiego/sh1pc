@@ -7,6 +7,8 @@
 #include "pc_big_lm.h"
 #include "pc_playas.h"
 #include "pc_skin_chara.h"
+#include "pc_grip.h"
+#include "pc_world_item.h"
 #ifdef SH_PC_PORT
 #include "main/fileinfo.h" /* g_GameRegion — PAL BG_ETC material-UV relocation */
 #endif
@@ -680,6 +682,10 @@ void Gfx_WorldObjectsDraw(s_WorldGfxWork* worldGfxWork) // 0x8003CB44
 {
     s_WorldObject* curObj;
 
+#ifdef SH_PC_PORT
+    if (worldGfxWork == &g_WorldGfxWork)
+        Pc_GripRememberObjects();
+#endif
     // Run through world objects to draw.
     for (curObj = &worldGfxWork->objects[0]; curObj < &worldGfxWork->objects[worldGfxWork->objectCount]; curObj++)
     {
@@ -844,6 +850,8 @@ void func_8003CC7C(s_WorldObjectModel* model, MATRIX* viewMat, MATRIX* worldMat)
     {
         extern void Pc_DecalsNoteWorldObject(const s_ModelHeader* modelHdr, const MATRIX* worldMat);
         Pc_DecalsNoteWorldObject(model->modelInfo.modelHdr, worldMat);
+        if (model->metadata.lmIdx && Pc_WorldItem_Draw(modelHdr, viewMat, worldMat, NO_VALUE))
+            return;
     }
 #endif
     func_80057090(&model->modelInfo, &g_OrderingTable0[g_ActiveBufferIdx], 1, viewMat, worldMat, 0);
@@ -1138,6 +1146,7 @@ void WorldGfx_HeldItemDraw(void) // 0x8003D058
         if (heldItem->itemId != InvItemId_CutscenePhone)
         {
             MATRIX adj;
+            Pc_GripBone(HarryBone_RightHand, &worldMat, &viewMat);
             if (Pc_SkinChara_HeroGunAdjust(&adj))
             {
                 MATRIX* mats[2] = { &worldMat, &viewMat };
@@ -1161,6 +1170,8 @@ void WorldGfx_HeldItemDraw(void) // 0x8003D058
         {
             extern int g_PsxActorDepth;
             extern int g_PsxActorDepthHeld;
+            if (Pc_WorldItem_Draw(heldItem->bone.modelInfo.modelHdr, &viewMat, &worldMat, heldItem->itemId))
+                return;
             g_PsxActorDepth = 1;
             g_PsxActorDepthHeld = 1;
             func_80057090(&heldItem->bone.modelInfo, &g_OrderingTable0[g_ActiveBufferIdx], 1, &viewMat, &worldMat, 0);
@@ -1662,6 +1673,7 @@ void func_8003DA9C(e_CharaId charaId, GsCOORDINATE2* boneCoords, s32 arg2, q3_12
          * pipe/flashlight throws a flashlight shadow even though his body doesn't. */
         { extern int g_PsyX_NoShadowCast; g_PsyX_NoShadowCast = 1; }
         Pc_FlashlightPlayerBegin();
+        Pc_GripBegin(boneCoords);
 #endif
         WorldGfx_HeldItemDraw();
 #ifdef SH_PC_PORT
@@ -1748,11 +1760,16 @@ void func_8003DA9C(e_CharaId charaId, GsCOORDINATE2* boneCoords, s32 arg2, q3_12
         _atEye = (ABS(_vp.vx - _hp.vx) < Q12(0.55f) &&
                   ABS(_vp.vy - _hp.vy) < Q12(0.55f) &&
                   ABS(_vp.vz - _hp.vz) < Q12(0.55f)); }
+      /* No SysState_Gameplay gate any more: pause, examine and pickup keep the
+       * eye in place (fpsSnapThroughLoad, Pc_ScriptOwnsScene carve-outs), so
+       * gating on Gameplay drew the head around the camera there. _atEye alone
+       * already keeps the head through the room-entry glide. */
       g_PcHideHarryFpsBody = (g_PcFpsCam && charaId == Chara_Harry
           && !g_PcFpsSwingHeadShow
           && _atEye
-          && g_GameWork.gameState == GameState_InGame
-          && g_SysWork.sysState == SysState_Gameplay
+          && (g_GameWork.gameState == GameState_InGame ||
+              g_GameWork.gameState == GameState_LoadStatusScreen ||
+              g_GameWork.gameState == GameState_InventoryScreen)
           && !(g_SysWork.sysFlags & SysFlag_CutsceneActive)
           && g_SysWork.cutsceneBorderState == CutsceneBorderState_None); }
     /* Harry doesn't cast a flashlight shadow — his own body between the light and
@@ -1794,6 +1811,8 @@ void func_8003DA9C(e_CharaId charaId, GsCOORDINATE2* boneCoords, s32 arg2, q3_12
 #endif
 #ifdef SH_PC_PORT
     { extern int g_PcCharaPrimProbeActive; g_PcCharaPrimProbeActive = 0; }
+    if (charaId == Chara_Harry)
+        Pc_GripEnd();
     { extern int g_PcHideHarryFpsBody; g_PcHideHarryFpsBody = 0; }
     { extern int g_PsyX_NoShadowCast; g_PsyX_NoShadowCast = 0; }
     { extern float g_PsyX_CharaFade; g_PsyX_CharaFade = 0.0f; }

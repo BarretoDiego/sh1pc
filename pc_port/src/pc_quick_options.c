@@ -87,6 +87,7 @@ extern void        PcOpt_QuickExtraAdjust(int which, int dir);
 extern void        PcOpt_QuickViewReset(int mode);
 
 #define QO_X_QUICK_WEAPONS 1000
+#define QO_X_FIRST_PERSON  1001
 /* Rows of the current post-process look (pc_shader_looks.h): this + row. */
 #define QO_X_SHADER 2000
 #define QO_GARBAGE  48
@@ -259,6 +260,7 @@ static const QoRowDef s_pageAudio[] = {
  * same one as Options > Controller Config). The action sits centred at the
  * bottom, where Reset View Settings sits on the View page. */
 static const QoRowDef s_pageControls[] = {
+    { ROW_EXTRA, NULL, QO_X_FIRST_PERSON,  "First Person" },
     { ROW_OPT,   "control_2d",             0, NULL },
     { ROW_OPT,   "mouse_sensitivity",      0, NULL },
     { ROW_OPT,   "controller_sensitivity", 0, NULL },
@@ -1642,6 +1644,8 @@ static void qo_row_value(const QoRowDef* r, char* out, int n)
         if (r->extra == QO_X_QUICK_WEAPONS) {
             extern int g_PcQuickWeaponsEnabled;
             snprintf(out, (size_t)n, "%s", g_PcQuickWeaponsEnabled ? "On" : "Off");
+        } else if (r->extra == QO_X_FIRST_PERSON) {
+            snprintf(out, (size_t)n, "%s", (g_ControlStyle == ControlStyle_Fps) ? "On" : "Off");
         } else if (r->extra >= QO_X_SHADER && r->extra < QO_X_SHADER + PC_SHADER_ROWS) {
             snprintf(out, (size_t)n, "%s", PcShaderLooks_RowValue(r->extra - QO_X_SHADER, buf, (int)sizeof(buf)));
         } else
@@ -1847,6 +1851,9 @@ static void qo_activate(const QoRowDef* r, int dir)
                 g_PcQuickWeaponsEnabled = !g_PcQuickWeaponsEnabled;
                 value = g_PcQuickWeaponsEnabled ? "1" : "0";
                 PcConfig_SaveKeyValues(&key, &value, 1);
+            } else if (r->extra == QO_X_FIRST_PERSON) {
+                Pc_ControlStyleToggleFirstPerson();
+                Pc_QuickOptions_InvalidateRows();
             } else if (r->extra >= QO_X_SHADER && r->extra < QO_X_SHADER + PC_SHADER_ROWS) {
                 PcShaderLooks_RowAdjust(r->extra - QO_X_SHADER, dir);
             } else {

@@ -88,9 +88,11 @@ int XaWav_Load(const char* path, unsigned char** outPcm, uint32_t* outBytes, int
             int16_t* o = (int16_t*)pcm;
             for (i = 0; i < frames * channels; i++) o[i] = (int16_t)(((int)data[i] - 128) << 8);
         }
-        /* The software SPU's XA input takes only the disc rates and drops
-         * anything else without a word, so everything becomes 37800 Hz here. */
-        if (rate != 37800 && rate != 18900)
+        /* Both software SPU XA sinks (PsyX_XAStream and PsyX_ReferenceXA) and
+         * OpenAL accept any rate in [8000, 192000] Hz natively; only resample
+         * rates outside that range so 44.1/48 kHz voice overrides avoid linear
+         * downsampling aliasing. */
+        if (rate < 8000 || rate > 192000)
         {
             uint64_t outFrames = ((uint64_t)frames * 37800u) / rate;
             int16_t* in  = (int16_t*)pcm;

@@ -262,7 +262,7 @@ typedef struct {
                           * tools hook DXGI and Vulkan far more reliably than they hook opengl32. */
     int postProcess;     /* full-screen post-process look: 0 = off, 1.. = a look of pc_shader_looks.c (config key: post_process) */
     int postProcessLegacy; /* 1 = the built-in filters even where shader presets can run (config key: post_process_legacy) */
-    int tonemap;         /* tone-map operator: 0=off,1=Reinhard,2=ACES,3=Filmic (config key: tonemap) */
+    int tonemap;         /* tone-map operator: 0=off,1=Reinhard,2=ACES,3=Filmic,4=world filmic before the HUD (config key: tonemap) */
     int flashlightMode;     /* THE flashlight setting (config key: flashlight_mode):
                              * 0 = Classic (PSX per-vertex), 1 = Classic + Shadows
                              * (per-pixel, PSX-calibrated style), 2 = Modern (per-pixel
@@ -675,6 +675,93 @@ typedef struct {
      * default); 2 = the original game: 1, and the clip also fills from the
      * reserve the moment the gun is raised, silently. (config key: auto_reload) */
     int autoReload;
+
+    /* 1 = bone rotations blend between animation keyframes as a quaternion
+     * slerp instead of the original per-element matrix blend, which shrinks and
+     * shears a limb through a wide turn. Pose only: collision, hits and timing
+     * are untouched. (config key: anim_slerp) */
+    int animSlerp;
+
+    /* 1 = a loose gamedata/load/BG/<IPD name>.glb (for example THRFF03.glb)
+     * replaces that map chunk's static model instances, drawn through the
+     * modern-mesh path. Needs allow_loose_files. 0 = the stock chunk (the
+     * default). (config key: world_mesh) */
+    int worldMesh;
+
+    /* Screen-space ambient occlusion over the finished world (config keys:
+     * ssao, ssao_strength 0..1, ssao_radius in metres 0.1..2). 0 = off. */
+    int ssao;
+    float ssaoStrength;
+    float ssaoRadius;
+
+    /* Bloom: the bright parts of the frame glow (config keys: bloom,
+     * bloom_strength 0..2, bloom_threshold 0..1). 0 = off. */
+    int bloom;
+    float bloomStrength;
+    float bloomThreshold;
+
+    /* 1 = a loose gamedata/load/ITEM/<name>.glb replaces a pickup's, held
+     * item's or rigid prop's model, fitted to the stock model's bounds: UNQxx
+     * by item id, else the model's LM name. Needs allow_loose_files. 0 = the
+     * stock model (the default). (config key: world_items) */
+    int worldItems;
+
+    /* MASK cutouts (leaves, awnings, railings) of the replacement meshes:
+     * 1 = their alpha keeps its coverage down the mip chain and, under MSAA,
+     * their edges are antialiased by alpha-to-coverage; 0 = the plain 0.5
+     * cutoff. (config key: alpha_to_coverage) */
+    int alphaToCoverage;
+
+    /* Post antialiasing of the 3D world after bloom, before the HUD:
+     * 0 = off, 1 = on, 2 = high. (config key: post_aa) */
+    int postAa;
+
+    /* Contact shadows: a short march of the depth buffer toward the
+     * flashlight and the sky darkens what touches or overhangs a surface
+     * (config keys: contact_shadows, contact_shadow_strength 0..1,
+     * contact_shadow_length in metres 0.05..2). 0 = off. */
+    int contactShadows;
+    float contactShadowStrength;
+    float contactShadowLength;
+
+    /* Screen-space bounce light from the frame's own colours (config keys:
+     * ssgi, ssgi_strength 0..2). 0 = off. */
+    int ssgi;
+    float ssgiStrength;
+
+    /* Characters without a humanoid rig (monsters, bosses, the cat) drawn
+     * from gamedata/load/CHARA/<NAME>.glb when that file is a rig model
+     * (SH_RIG): 1 = on, 0 = always the stock parts. (config key:
+     * chara_rig_models) */
+    int charaRigModels;
+
+    /* Replacement world meshes: base colour and ORM maps kept as BC1/BC3 on
+     * the GPU, about a fifth of their RGBA8 footprint (config key:
+     * world_tex_compress, 1 = on). */
+    int worldTexCompress;
+    /* Texture megabytes the replacement world keeps resident, and how many
+     * cells: past either, the cells the game has not asked for longest are
+     * freed first (config keys: world_mesh_budget_mb, world_mesh_max_chunks;
+     * 0 = no limit). */
+    int worldMeshBudgetMb;
+    int worldMeshMaxChunks;
+    int naturalGrip;
+
+    /* 1 = start in the First Person camera whatever control_style says; kept
+     * in step with control_style whenever the camera changes in game (config
+     * key: first_person, default 0). key_first_person (default F7) jumps
+     * straight into first person and back to the camera it left. */
+    int  firstPerson;
+    char keyFirstPerson[24];
+
+    /* The world's post passes (SSAO, fog, bloom) compose in a half-float copy
+     * and are written back once before the HUD, with the bloom added in
+     * linear light (config key: post_hdr, 1 = on). */
+    int postHdr;
+    /* A one-step triangular dither on the world's final values, before the
+     * HUD, so dark and foggy gradients do not band (config key: post_dither,
+     * 1 = on). */
+    int postDither;
 } s_PcConfig;
 
 extern s_PcConfig g_PcConfig;

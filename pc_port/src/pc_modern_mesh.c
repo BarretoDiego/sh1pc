@@ -52,6 +52,7 @@
 #include "pc_modern_shader.h"
 #include "pc_modern_vertex.h"
 #include "pc_skin_chara.h"
+#include "pc_world_mesh.h"
 #include "sh_log.h"
 
 /* The header mirrors MAX_VERTEX_BUFFER_SIZE to derive the geometry caps without
@@ -1175,7 +1176,8 @@ int Pc_ModernMesh_Emit(void* object, void* orderingTable, int shift)
 
 void Pc_ModernMesh_ApplyLighting(u32 meshHandle, unsigned int program)
 {
-    Pc_SkinChara_ApplyLighting(meshHandle, program);
+    Pc_SkinChara_ApplyLighting(Pc_WorldMesh_IsHandle(meshHandle) ? 0u : meshHandle, program);
+    Pc_WorldMesh_ApplyLighting(meshHandle);
 }
 
 int Pc_ModernMesh_PrepareDraw(u32 meshHandle, PcModernDrawBinding* binding)
@@ -1189,6 +1191,8 @@ int Pc_ModernMesh_PrepareDraw(u32 meshHandle, PcModernDrawBinding* binding)
     binding->texFormat = -1;
     if (meshHandle == 0)
         return 0;
+    if (Pc_WorldMesh_IsHandle(meshHandle))
+        return Pc_WorldMesh_PrepareDraw(meshHandle, binding);
     if (meshHandle & PC_SKIN_HANDLE_FLAG)
         return Pc_SkinChara_PrepareDraw(meshHandle, binding);
     /* Resolve the item from the handle the emitted packet carries, NOT from a

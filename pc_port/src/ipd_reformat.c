@@ -443,6 +443,19 @@ bool IpdHeader_FixOffsets_PC(s_IpdHeader* ipdHdr)
         }
     }
 
+    /* Some cells (Resort Otherworld, the pier, Nowhere) put the order list
+     * right after the 392-byte PSX header, where the larger 64-bit header is
+     * about to be written: read in place, its indices were the new header's
+     * bytes and picked the wrong model buffers. */
+    u8* modelOrderList = raw + modelOrderOff;
+    if (modelOrderCount > 0 && modelOrderOff < sizeof(s_IpdHeader))
+    {
+        modelOrderList = (u8*)malloc(modelOrderCount);
+        if (modelOrderList == NULL)
+            return false;
+        memcpy(modelOrderList, raw + modelOrderOff, modelOrderCount);
+    }
+
     /* Now overwrite the s_IpdHeader with 64-bit struct values.
      * This clobbers raw bytes but we've already parsed everything above. */
     memset(ipdHdr, 0, sizeof(s_IpdHeader));
@@ -464,26 +477,7 @@ bool IpdHeader_FixOffsets_PC(s_IpdHeader* ipdHdr)
     ipdHdr->textureCount = subcellTable[0];
     memcpy(ipdHdr->unk_1D, &subcellTable[1], 51);
 
-    ipdHdr->modelOrderList = raw + modelOrderOff;
-
-    /* Only modelOrderList is still read straight out of the raw buffer, so it
-     * is the only model-side offset the clobber window can still hurt.
-     *
-     * This used to warn on modelInfoOff/modelBuffersOff too, and did so
-     * constantly — both are parsed into calloc'd arrays well before the memset,
-     * so being under the header costs them nothing. Crying wolf on those hid
-     * the real casualties, which were the per-buffer SVECTOR arrays now rescued
-     * in RescueClobbered. */
-    {
-        static int s_modelClobLogged = 0;
-        if (s_modelClobLogged < 4 && modelOrderOff && modelOrderOff < sizeof(s_IpdHeader))
-        {
-            SH_WARN("[IPD-RELOC] modelOrderList at +0x%X is inside the header clobber "
-                    "window [0,0x%X) and is used in place — expect missing geometry",
-                    modelOrderOff, (u32)sizeof(s_IpdHeader));
-            s_modelClobLogged++;
-        }
-    }
+    ipdHdr->modelOrderList = modelOrderList;
 
     /* Install the collision data parsed (and clobber-rescued) above. */
     ipdHdr->collisionData = collParsed;

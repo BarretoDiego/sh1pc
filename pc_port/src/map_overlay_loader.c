@@ -120,6 +120,12 @@ s_MapOverlayHdr* MapOverlay_Load(e_MapIdx id)
         SH_DBG("[MapOverlay] Failed to load %s (%s)", dllPath, why);
         if (DllLoader_FileExists(dllPath))
             MapOverlay_FatalLoadFailure(dllPath, why);
+#ifdef SH_MAP_DLLS
+        /* This build ships no map code in the exe, so the stub's NULL callbacks
+         * would be jumped to a few frames later (GameBoot_InGameInit,
+         * 13/12 crash from a run folder without maps/). */
+        MapOverlay_FatalLoadFailure(dllPath, "file not found (is the maps folder next to the game?)");
+#endif
         return NULL;
     }
 

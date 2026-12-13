@@ -39,6 +39,7 @@
 #include "psx/libgpu.h"
 #include "psyq/libgs.h"
 #include "hires_override.h"
+#include "pc_bc_encode.h"
 #include "pc_chara_dl.h"
 #include "pc_config.h"
 #include "pc_lipsync.h"
@@ -47,6 +48,7 @@
 #include "pc_modern_shader.h"
 #include "pc_modern_vertex.h"
 #include "pc_skin_chara.h"
+#include "pc_grip.h"
 #include "sh_log.h"
 
 extern FILE* Pc_LooseFOpen(const char* path, const char* mode);
@@ -58,6 +60,9 @@ extern void  func_80057228(MATRIX* mat, s32 alpha, SVECTOR* arg2, VECTOR3* arg3)
 extern s_WorldEnvWork g_WorldEnvWork;
 
 #define PC_SKIN_BONES     18
+/* A rig model (SH_RIG node) follows the skeleton the game draws, whatever its
+ * shape: Floatstinger has 44 bones, Twinfeeler 53. */
+#define PC_SKIN_MAX_BONES 64
 /* Loaded models: every play-as swap (PLAYAS_SWAP_MAX is 32) and a replacement
  * for each character can all be in use in one session. */
 #define PC_SKIN_MAX_CHARA 255
@@ -503,27 +508,27 @@ typedef struct
     PcSkinVert* verts;
     int         matCount;
     PcSkinMat   mats[PC_SKIN_MAX_MATS];
-    u32*        byBone[PC_SKIN_BONES];
-    int         byBoneCount[PC_SKIN_BONES];
+    u32*        byBone[PC_SKIN_MAX_BONES];
+    int         byBoneCount[PC_SKIN_MAX_BONES];
 
     /* frame state */
-    float       rv[PC_SKIN_BONES][9];
-    float       tv[PC_SKIN_BONES][3];
-    MATRIX      vm[PC_SKIN_BONES]; /* the view matrices as handed over, for Skin_GteScreen */
-    u8          have[PC_SKIN_BONES];
-    u8          lit[PC_SKIN_BONES];
-    float       rw[PC_SKIN_BONES][9]; /* bone -> world, for the ragdoll */
-    float       tw[PC_SKIN_BONES][3];
-    s16         gteL[PC_SKIN_BONES][9];  /* light rows each bone was lit with */
-    s32         gteBK[PC_SKIN_BONES][3];
+    float       rv[PC_SKIN_MAX_BONES][9];
+    float       tv[PC_SKIN_MAX_BONES][3];
+    MATRIX      vm[PC_SKIN_MAX_BONES]; /* the view matrices as handed over, for Skin_GteScreen */
+    u8          have[PC_SKIN_MAX_BONES];
+    u8          lit[PC_SKIN_MAX_BONES];
+    float       rw[PC_SKIN_MAX_BONES][9]; /* bone -> world, for the ragdoll */
+    float       tw[PC_SKIN_MAX_BONES][3];
+    s16         gteL[PC_SKIN_MAX_BONES][9];  /* light rows each bone was lit with */
+    s32         gteBK[PC_SKIN_MAX_BONES][3];
     s16         gteLC[9];
     PcSkinLight light[PC_SKIN_INST][2];
     int         isPlayer;
 
     /* retarget, kept for shape keys (delta -> bone-local per influence) */
-    float       rt[PC_SKIN_BONES][9]; /* R^T */
-    float       ax[PC_SKIN_BONES][3];
-    float       kk[PC_SKIN_BONES];
+    float       rt[PC_SKIN_MAX_BONES][9]; /* R^T */
+    float       ax[PC_SKIN_MAX_BONES][3];
+    float       kk[PC_SKIN_MAX_BONES];
     PcSkinMorph morph[PC_SKIN_MORPH_COUNT];
     float       blinkClock, blinkNext;
     float       breathPhase, breathPeriod;
@@ -547,6 +552,7 @@ typedef struct
     int         female;
     int         native; /* built in game space (SH_NATIVE node): the game's own parts */
     u32         nativeBones; /* the bones whose stock parts it replaces */
+    int         rig;    /* bound by joint name SH_BONE_<n> to the game's own bone n at its rest frame */
     int         brightness; /* percent of the lit vertex colour */
     int         fogPct;     /* percent of the game's fog amount */
     int         beamPct;    /* percent of the flashlight beam it takes */
@@ -1130,8 +1136,27 @@ static u32 Skin_MapTexture(PcSkinChara* ch, int m, int map)
         return *tex;
     if (mat->texFrom[map] >= 0)
         *tex = Skin_MapTexture(ch, mat->texFrom[map], map);
-    else if (*rgba != NULL && (*tex = HiresOverride_CreateTextureRGBA(*rgba, *w, *h)) != 0)
+    else if (*rgba != NULL)
     {
+        /* Keep normals lossless and preserve cutout alpha on user-supplied rigs. */
+        if (ch->rig && g_PcConfig.worldTexCompress &&
+            (map == SKIN_MAP_BASE || map == SKIN_MAP_ORM) && Pc_BcSupported())
+        {
+            size_t bytes;
+            int levels, bc3 = map == SKIN_MAP_BASE;
+            unsigned char* blocks = Pc_BcEncodeMips(*rgba, *w, *h, bc3, &levels, &bytes);
+            if (blocks != NULL)
+            {
+                *tex = Pc_BcCreateTexture(blocks, *w, *h, bc3, levels);
+                free(blocks);
+                if (*tex != 0)
+                    SH_DBG("[SKIN] %s: BC%d %dx%d, %zu bytes", ch->name, bc3 ? 3 : 1, *w, *h, bytes);
+            }
+        }
+        if (*tex == 0)
+            *tex = HiresOverride_CreateTextureRGBA(*rgba, *w, *h);
+        if (*tex == 0)
+            return 0;
         free(*rgba);
         *rgba = NULL;
     }
@@ -1781,6 +1806,288 @@ static void Skin_FillTangents(PcSkinChara* ch, const float* gpos, const float* g
     free(bit);
 }
 
+/* A rig model: built at the game's rest frame, every joint named SH_BONE_<n>
+ * for the game bone it rides, in glTF metres (Y up). Nothing is fitted or
+ * retargeted, so any skeleton works -- a dog, a moth, a worm -- and each
+ * vertex's bone-local position comes straight from its joint's inverse bind
+ * matrix. */
+#define SKIN_RIG_UNITS 256.0f
+
+static void Skin_RigLocal(const float* ibm, const float* p, float w, float* out)
+{
+    /* glTF matrices are column-major; game = (x, -y, z) * units. */
+    float x = ibm[0] * p[0] + ibm[4] * p[1] + ibm[8] * p[2] + ibm[12] * w;
+    float y = ibm[1] * p[0] + ibm[5] * p[1] + ibm[9] * p[2] + ibm[13] * w;
+    float z = ibm[2] * p[0] + ibm[6] * p[1] + ibm[10] * p[2] + ibm[14] * w;
+    float k = w != 0.0f ? SKIN_RIG_UNITS : 1.0f;
+    out[0] = x * k;
+    out[1] = -y * k;
+    out[2] = z * k;
+}
+
+static int Skin_LoadRig(PcSkinChara* ch, const cgltf_data* data, const cgltf_skin* skin, const char* path)
+{
+    float (*ibm)[16] = NULL;
+    s8* jointBone = NULL;
+    size_t ni, pi, j;
+    int total = 0, vbase = 0, unbound = 0, mapped = 0, b;
+
+    if (skin->joints_count == 0 || skin->inverse_bind_matrices == NULL)
+    {
+        SH_DBG("[SKIN] %s: SH_RIG without joints or inverse bind matrices", path);
+        return 0;
+    }
+    ibm = (float (*)[16])malloc(sizeof(*ibm) * skin->joints_count);
+    jointBone = (s8*)malloc(skin->joints_count);
+    if (ibm == NULL || jointBone == NULL)
+        goto fail;
+    for (j = 0; j < skin->joints_count; j++)
+    {
+        const char* nn = skin->joints[j]->name;
+        int bone = -1;
+        cgltf_accessor_read_float(skin->inverse_bind_matrices, j, ibm[j], 16);
+        if (nn != NULL && sscanf(nn, "SH_BONE_%d", &bone) == 1 && bone >= 0 && bone < PC_SKIN_MAX_BONES)
+            mapped++;
+        else
+            bone = -1;
+        jointBone[j] = (s8)bone;
+    }
+    if (mapped == 0)
+    {
+        SH_DBG("[SKIN] %s: SH_RIG but no joint is named SH_BONE_<n>", path);
+        goto fail;
+    }
+
+    for (ni = 0; ni < data->nodes_count; ni++)
+    {
+        const cgltf_node* node = &data->nodes[ni];
+        if (node->mesh == NULL || node->skin != skin)
+            continue;
+        for (pi = 0; pi < node->mesh->primitives_count; pi++)
+        {
+            const cgltf_primitive* p = &node->mesh->primitives[pi];
+            size_t a;
+            if (p->type != cgltf_primitive_type_triangles)
+                continue;
+            for (a = 0; a < p->attributes_count; a++)
+                if (p->attributes[a].type == cgltf_attribute_type_position)
+                    total += (int)p->attributes[a].data->count;
+        }
+    }
+    if (total == 0)
+    {
+        SH_DBG("[SKIN] %s: SH_RIG with no skinned triangles", path);
+        goto fail;
+    }
+    ch->verts = (PcSkinVert*)calloc((size_t)total, sizeof(PcSkinVert));
+    if (ch->verts == NULL)
+        goto fail;
+
+    for (ni = 0; ni < data->nodes_count; ni++)
+    {
+        const cgltf_node* node = &data->nodes[ni];
+        if (node->mesh == NULL || node->skin != skin)
+            continue;
+        for (pi = 0; pi < node->mesh->primitives_count; pi++)
+        {
+            const cgltf_primitive* p = &node->mesh->primitives[pi];
+            const cgltf_accessor *aPos = NULL, *aNrm = NULL, *aTan = NULL, *aUv = NULL, *aJ = NULL, *aW = NULL;
+            size_t a, vc, ic, t;
+            int mi = -1;
+            PcSkinMat* mat;
+
+            if (p->type != cgltf_primitive_type_triangles)
+                continue;
+            for (a = 0; a < p->attributes_count; a++)
+            {
+                const cgltf_attribute* at = &p->attributes[a];
+                if (at->type == cgltf_attribute_type_position) aPos = at->data;
+                else if (at->type == cgltf_attribute_type_normal) aNrm = at->data;
+                else if (at->type == cgltf_attribute_type_tangent) aTan = at->data;
+                else if (at->type == cgltf_attribute_type_texcoord && at->index == 0) aUv = at->data;
+                else if (at->type == cgltf_attribute_type_joints && at->index == 0) aJ = at->data;
+                else if (at->type == cgltf_attribute_type_weights && at->index == 0) aW = at->data;
+            }
+            if (aPos == NULL)
+                continue;
+            vc = aPos->count;
+            if (aJ == NULL || aW == NULL)
+            {
+                vbase += (int)vc;
+                continue;
+            }
+            for (a = 0; a < (size_t)ch->matCount; a++)
+                if ((const void*)ch->mats[a].out[0][1] == (const void*)p->material)
+                    mi = (int)a;
+            if (mi < 0)
+            {
+                if (ch->matCount >= PC_SKIN_MAX_MATS)
+                {
+                    vbase += (int)vc;
+                    continue;
+                }
+                mi = ch->matCount++;
+                ch->mats[mi].out[0][1] = (GrModernVertex*)(void*)p->material;
+                Skin_LoadImage(ch, mi, p->material, path);
+            }
+            mat = &ch->mats[mi];
+
+            for (t = 0; t < vc; t++)
+            {
+                PcSkinVert* sv = &ch->verts[vbase + t];
+                float pos[3], nrm[3] = { 0, 1, 0 }, tg[4] = { 1, 0, 0, 1 }, w[4] = { 0, 0, 0, 0 }, nl[3], len, sum = 0.0f;
+                cgltf_uint jt[4] = { 0, 0, 0, 0 };
+                int q, r;
+
+                cgltf_accessor_read_float(aPos, t, pos, 3);
+                if (aNrm != NULL)
+                    cgltf_accessor_read_float(aNrm, t, nrm, 3);
+                if (aTan != NULL)
+                    cgltf_accessor_read_float(aTan, t, tg, 4);
+                cgltf_accessor_read_uint(aJ, t, jt, 4);
+                cgltf_accessor_read_float(aW, t, w, 4);
+                sv->n = 0;
+                for (q = 0; q < 4; q++)
+                {
+                    int bone = jt[q] < skin->joints_count ? jointBone[jt[q]] : -1;
+                    float l[3];
+                    if (w[q] <= 0.0f || bone < 0)
+                        continue;
+                    Skin_RigLocal(ibm[jt[q]], pos, 1.0f, l);
+                    for (r = 0; r < sv->n; r++)
+                        if (sv->bone[r] == bone)
+                            break;
+                    if (r == sv->n)
+                    {
+                        sv->bone[r] = (u8)bone;
+                        sv->w[r] = 0.0f;
+                        sv->l[r][0] = sv->l[r][1] = sv->l[r][2] = 0.0f;
+                        sv->n++;
+                    }
+                    sv->l[r][0] += w[q] * l[0];
+                    sv->l[r][1] += w[q] * l[1];
+                    sv->l[r][2] += w[q] * l[2];
+                    sv->w[r] += w[q];
+                }
+                if (sv->n == 0)
+                {
+                    unbound++;
+                    continue;
+                }
+                sv->dom = 0;
+                for (r = 0; r < sv->n; r++)
+                {
+                    sv->l[r][0] /= sv->w[r];
+                    sv->l[r][1] /= sv->w[r];
+                    sv->l[r][2] /= sv->w[r];
+                    sum += sv->w[r];
+                    if (sv->w[r] > sv->w[sv->dom])
+                        sv->dom = (u8)r;
+                }
+                for (r = 0; r < sv->n; r++)
+                    sv->w[r] /= sum;
+                {
+                    int dj = -1;
+                    for (q = 0; q < 4 && dj < 0; q++)
+                        if (w[q] > 0.0f && jt[q] < skin->joints_count && jointBone[jt[q]] == sv->bone[sv->dom])
+                            dj = (int)jt[q];
+                    sv->dom = sv->bone[sv->dom];
+                    Skin_RigLocal(ibm[dj], nrm, 0.0f, nl);
+                    len = V3_Len(nl);
+                    if (len < 1e-6f) { nl[0] = 0; nl[1] = -1; nl[2] = 0; len = 1; }
+                    sv->gteNormal.vx = (s16)(-nl[0] / len * 4064.0f);
+                    sv->gteNormal.vy = (s16)(-nl[1] / len * 4064.0f);
+                    sv->gteNormal.vz = (s16)(-nl[2] / len * 4064.0f);
+                    Skin_RigLocal(ibm[dj], tg, 0.0f, sv->tan);
+                    len = V3_Len(sv->tan);
+                    if (len > 1e-6f)
+                        for (q = 0; q < 3; q++)
+                            sv->tan[q] /= len;
+                    /* The Y flip into game space mirrors the frame. */
+                    sv->tan[3] = tg[3] < 0.0f ? 1.0f : -1.0f;
+                }
+            }
+
+            ic = p->indices ? p->indices->count : vc;
+            mat->tris = (PcSkinTri*)realloc(mat->tris, sizeof(PcSkinTri) * (size_t)(mat->triCount + ic / 3));
+            if (mat->tris == NULL)
+                goto fail;
+            for (t = 0; t + 2 < ic; t += 3)
+            {
+                PcSkinTri* tri = &mat->tris[mat->triCount++];
+                float cu = 0.0f, cv = 0.0f;
+                int c;
+                for (c = 0; c < 3; c++)
+                {
+                    size_t idx = p->indices ? cgltf_accessor_read_index(p->indices, t + c) : t + c;
+                    tri->v[c] = (u32)(vbase + idx);
+                    tri->uv[c][0] = tri->uv[c][1] = 0.0f;
+                    if (aUv != NULL)
+                        cgltf_accessor_read_float(aUv, idx, tri->uv[c], 2);
+                    cu += tri->uv[c][0];
+                    cv += tri->uv[c][1];
+                }
+                cu = floorf(cu / 3.0f);
+                cv = floorf(cv / 3.0f);
+                for (c = 0; c < 3; c++)
+                {
+                    tri->uv[c][0] -= cu;
+                    tri->uv[c][1] -= cv;
+                }
+            }
+            vbase += (int)vc;
+        }
+    }
+    ch->vertCount = vbase;
+    for (b = 0; b < ch->matCount; b++)
+    {
+        ch->mats[b].out[0][1] = NULL;
+        if (!Skin_BuildCorners(&ch->mats[b], ch->vertCount))
+            goto fail;
+    }
+    for (b = 0; b < PC_SKIN_MAX_BONES; b++)
+    {
+        int i;
+        for (i = 0; i < 9; i++)
+            ch->rt[b][i] = (i % 4 == 0) ? 1.0f : 0.0f;
+        ch->kk[b] = 1.0f;
+        ch->byBoneCount[b] = 0;
+    }
+    for (j = 0; j < (size_t)ch->vertCount; j++)
+        if (ch->verts[j].n > 0)
+            ch->byBoneCount[ch->verts[j].dom]++;
+    for (b = 0; b < PC_SKIN_MAX_BONES; b++)
+    {
+        ch->byBone[b] = (u32*)malloc(sizeof(u32) * (size_t)(ch->byBoneCount[b] + 1));
+        if (ch->byBone[b] == NULL)
+            goto fail;
+        ch->byBoneCount[b] = 0;
+    }
+    for (j = 0; j < (size_t)ch->vertCount; j++)
+        if (ch->verts[j].n > 0)
+        {
+            int d = ch->verts[j].dom;
+            ch->byBone[d][ch->byBoneCount[d]++] = (u32)j;
+        }
+    ch->color = (CVECTOR*)calloc((size_t)ch->vertCount, sizeof(CVECTOR));
+    ch->pos = (float*)calloc((size_t)ch->vertCount * 3, sizeof(float));
+    ch->scr = (float*)calloc((size_t)ch->vertCount * 2, sizeof(float));
+    ch->ok = (u8*)calloc((size_t)ch->vertCount, 1);
+    if (ch->color == NULL || ch->pos == NULL || ch->scr == NULL || ch->ok == NULL)
+        goto fail;
+    ch->rig = 1;
+    SH_DBG("[SKIN] %s: rig model for %s, %d verts (%d unbound), %d materials, %d of %u joints on game bones", path,
+           ch->name, ch->vertCount, unbound, ch->matCount, mapped, (unsigned)skin->joints_count);
+    free(ibm);
+    free(jointBone);
+    return 1;
+
+fail:
+    free(ibm);
+    free(jointBone);
+    return 0;
+}
+
 static int Skin_Load(PcSkinChara* ch, const char* path)
 {
     cgltf_options opt;
@@ -1820,6 +2127,19 @@ static int Skin_Load(PcSkinChara* ch, const char* path)
         return 0;
     }
     skin = &data->skins[0];
+    for (ni = 0; ni < data->nodes_count; ni++)
+        if (data->nodes[ni].name != NULL && strcmp(data->nodes[ni].name, "SH_RIG") == 0)
+        {
+            int ok = Skin_LoadRig(ch, data, skin, path);
+            cgltf_free(data);
+            return ok;
+        }
+    if (ch->def->rest == NULL)
+    {
+        SH_DBG("[SKIN] %s: no SH_RIG node, and %s has no humanoid rest pose to fit it to", path, ch->name);
+        cgltf_free(data);
+        return 0;
+    }
     /* A model built from the game's own parts, posed at the rest frame and in
      * its units, is marked by a node named SH_NATIVE. It covers only some
      * bones (the face and chest), so it is neither fitted to Harry's height
@@ -2590,24 +2910,33 @@ fail:
 
 /* ---------------------------------------------------------------- frame */
 
+/* The global chara pool keeps every monster's model outside charaModels[] and
+ * only registers it per chara ID, so the registry is searched too. */
+#define SKIN_MODEL_SLOTS (1 + CHARA_GROUP_COUNT + Chara_Count)
+
+static const s_CharaModel* Skin_ModelSlot(int i)
+{
+    if (i == 0)
+        return &g_WorldGfxWork.harryModel;
+    if (i <= CHARA_GROUP_COUNT)
+        return &g_WorldGfxWork.charaModels[i - 1];
+    return g_WorldGfxWork.registeredCharaModels[i - 1 - CHARA_GROUP_COUNT];
+}
+
 static int Skin_ModelPath(const s_LmHeader* lm, char* name, size_t nameSize, char* path, size_t pathSize)
 {
-    s_CharaModel* models[CHARA_GROUP_COUNT + 1];
     int i;
 
-    models[0] = &g_WorldGfxWork.harryModel;
-    for (i = 0; i < CHARA_GROUP_COUNT; i++)
-        models[i + 1] = &g_WorldGfxWork.charaModels[i];
-    for (i = 0; i <= CHARA_GROUP_COUNT; i++)
+    for (i = 0; i < SKIN_MODEL_SLOTS; i++)
     {
-        const s_CharaModel* cm = models[i];
+        const s_CharaModel* cm = Skin_ModelSlot(i);
         char file[32], folder[16];
         const char* f;
         char* dot;
         size_t len;
         s32 idx;
 
-        if (cm->lmHdr != lm || cm->charaId >= Chara_Count)
+        if (cm == NULL || cm->lmHdr != lm || cm->charaId >= Chara_Count)
             continue;
         idx = CHARA_FILE_INFOS[cm->charaId].modelFileIdx;
         if (idx <= 0 || idx >= FS_FILE_COUNT)
@@ -2923,7 +3252,7 @@ static void Skin_Release(PcSkinChara* ch)
                 free(mat->idx[i][b]);
             }
     }
-    for (b = 0; b < PC_SKIN_BONES; b++)
+    for (b = 0; b < PC_SKIN_MAX_BONES; b++)
         free(ch->byBone[b]);
     for (k = 0; k < PC_SKIN_MORPH_COUNT; k++)
     {
@@ -3173,13 +3502,10 @@ void* Pc_SkinChara_Begin(s_Skeleton* skel, const void* boneCoords)
     hdr = skel->bones_4->bone.modelInfo.modelHdr;
     if (hdr == NULL)
         return NULL;
-    if (g_WorldGfxWork.harryModel.lmHdr != NULL &&
-        hdr >= g_WorldGfxWork.harryModel.lmHdr->modelHdrs &&
-        hdr < g_WorldGfxWork.harryModel.lmHdr->modelHdrs + g_WorldGfxWork.harryModel.lmHdr->modelCount)
-        lm = g_WorldGfxWork.harryModel.lmHdr;
-    for (i = 0; lm == NULL && i < CHARA_GROUP_COUNT; i++)
+    for (i = 0; lm == NULL && i < SKIN_MODEL_SLOTS; i++)
     {
-        const s_LmHeader* c = g_WorldGfxWork.charaModels[i].lmHdr;
+        const s_CharaModel* cm = Skin_ModelSlot(i);
+        const s_LmHeader* c = cm != NULL ? cm->lmHdr : NULL;
         if (c != NULL && hdr >= c->modelHdrs && hdr < c->modelHdrs + c->modelCount)
             lm = c;
     }
@@ -3188,8 +3514,24 @@ void* Pc_SkinChara_Begin(s_Skeleton* skel, const void* boneCoords)
     for (i = 0; i < (int)(sizeof(s_restDefs) / sizeof(s_restDefs[0])); i++)
         if (strcmp(name, s_restDefs[i].name) == 0)
             def = &s_restDefs[i];
+    /* Every other character (the monsters, the cat, the bosses) has no
+     * humanoid rest pose to fit to, so only a rig model can stand in. */
     if (def == NULL)
-        return NULL;
+    {
+        static const PcSkinRestDef rigDef = { "", NULL, 0.0f, { { 0, 0 }, { 0, 0 } }, 0, NULL, NULL };
+
+        if (!g_PcConfig.allowLooseFiles || !g_PcConfig.charaRigModels ||
+            strcmp(Pc_SkinChara_CharaFile(name), "-") == 0)
+            return NULL;
+        ch = Skin_Entry(name, name, base, &rigDef);
+        if (ch == NULL || ch->state != 1 || !ch->rig || !Skin_PickInstance(ch, boneCoords))
+            return NULL;
+        ch->previewOnly = 0;
+        memset(ch->have, 0, sizeof(ch->have));
+        memset(ch->lit, 0, sizeof(ch->lit));
+        ch->isPlayer = 0;
+        return ch;
+    }
 
     if (g_PcConfig.allowLooseFiles)
     {
@@ -3258,6 +3600,8 @@ int Pc_SkinChara_KeepsStockPart(void* chara, const char partName[8], int bone)
     char n[9];
     memcpy(n, partName, 8);
     n[8] = 0;
+    if (ch != NULL && ch->rig)
+        return 0;
     /* A native model replaces only the bones it names. */
     if (ch != NULL && ch->native)
         return bone < 0 || bone >= PC_SKIN_BONES ||
@@ -3271,7 +3615,7 @@ void Pc_SkinChara_Bone(void* chara, int boneIdx, MATRIX* worldMat, MATRIX* viewM
     s_GteScratchData* sd = PSX_SCRATCH_ADDR(0);
     int i, r, c;
 
-    if (ch == NULL || boneIdx < 0 || boneIdx >= PC_SKIN_BONES || ch->have[boneIdx])
+    if (ch == NULL || boneIdx < 0 || boneIdx >= PC_SKIN_MAX_BONES || ch->have[boneIdx])
         return;
     for (r = 0; r < 3; r++)
     {
@@ -3384,6 +3728,11 @@ static u8 Skin_Fog(s32 z)
     if (fa > 0x1000) fa = 0x1000;
     if (fa < 0) fa = 0;
     return (u8)((fa * 127 + 2048) >> 12);
+}
+
+int Pc_SkinChara_FogAt(int z)
+{
+    return Skin_Fog((s32)z);
 }
 
 /* The GTE's divide, table and all (the twin of PsyCross's gte_divide). */
@@ -3936,6 +4285,9 @@ static void Skin_GripWeights(PcSkinChara* ch, float* w)
         float target = s_rd.active ? 0.0f : (ch->isPlayer && held) ? 1.0f : (float)ch->handRelax / 100.0f;
         float step = dt / 0.15f;
 
+        if (ch->isPlayer && !s_rd.active)
+            target = Pc_GripCurl(side, target);
+
         if (ch->grip[side] < target)
             ch->grip[side] = (ch->grip[side] + step > target) ? target : ch->grip[side] + step;
         else if (ch->grip[side] > target)
@@ -4130,7 +4482,7 @@ static void Skin_FrameLight(PcSkinChara* ch, int buf)
      * anything to add to it. */
     if (g_WorldEnvWork.field_0 == 0 && g_PsyX_HeroLight[3] <= 0.0f)
         return;
-    for (b = 0; b < PC_SKIN_BONES; b++)
+    for (b = 0; b < PC_SKIN_MAX_BONES; b++)
         if (ch->have[b] && ch->lit[b] && (ref < 0 || ch->byBoneCount[b] > ch->byBoneCount[ref]))
             ref = b;
     if (ref < 0)
@@ -4223,7 +4575,7 @@ void Pc_SkinChara_End(void* chara, void* otp, int shift, int hideHead)
      * angle hangs at (Lisa DBD). The left arm turns out about the shoulder,
      * around the chest's forward axis; the right arm is left alone, as a held
      * weapon is drawn from the game's own hand matrix and would part from it. */
-    if (ch->armOut != 0 && ch->have[1] && ch->have[4])
+    if (ch->armOut != 0 && !ch->rig && ch->have[1] && ch->have[4])
     {
         float th = ch->armOut * 0.0174533f * (ch->def->rest[4].T[0] < 0 ? 1.0f : -1.0f);
         float rz[9] = { cosf(th), -sinf(th), 0, sinf(th), cosf(th), 0, 0, 0, 1 }, t1[9], rt1[9], R[9], piv[3];
