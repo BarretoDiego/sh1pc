@@ -4,7 +4,7 @@ Ferramentas para trocar a malha de qualquer personagem do jogo (monstro, chefe, 
 por um GLB moderno com pele, animado pelos keyframes PSX originais. Só a malha muda:
 hitbox, IA, colisão e animação continuam as do jogo.
 
-Os GLB finais de DOG, BIRD e CLD2 (modelagem própria, sem dados do disco) ficam em `pc_port/assets_hq/CHARA/` via Git LFS; o resto da saída vai para scratch ou `pc_port/build/gamedata/load/CHARA/`.
+Os GLB finais de DOG, BIRD e CLD2 (modelagem própria, sem dados do disco) ficam em `pc_port/assets_hq/CHARA/`; o resto da saída vai para scratch ou `pc_port/build/gamedata/load/CHARA/`.
 
 ## Convenção SH_RIG (o que o motor lê)
 

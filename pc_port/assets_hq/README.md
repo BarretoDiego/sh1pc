@@ -12,4 +12,4 @@ Install (the game reads loose files from `gamedata/load/`):
 
 Everything derived from the game disc (world GLBs from `tools/mapgen`, upscaled textures from
 `tools/texgen`, HUD upscales from `tools/hud`) is NOT in the repository: generate it locally from
-your own disc image with those tools. The `.glb` files are stored with Git LFS.
+your own disc image with those tools.
