@@ -852,6 +852,7 @@ if(SH_STATIC_MAPS)
     endif()
 elseif(SH_BUILD_MAP_DLLS)
     add_subdirectory(maps)
+    target_compile_definitions(SilentHillPC PRIVATE SH_MAP_DLLS)
 endif()
 
 # =============================================================================
