@@ -77,7 +77,7 @@ s_PcConfig g_PcConfig = {
     .msaaSamples    = 0, /* 0=off, 2/4/8 = MSAA sample count */
     .renderer       = "gl", /* native OpenGL — the long-tested path */
     .postProcess    = 0, /* 0=off, 1.. = post-process look */
-    .tonemap        = 0, /* 0=off, 1=Reinhard, 2=ACES, 3=Filmic */
+    .tonemap        = 0, /* 0=off, 1=Reinhard, 2=ACES, 3=Filmic, 4=world filmic before the HUD */
     .flashlightMode = 0, /* 0=Classic (PSX), 1=Classic+Shadows, 2=Modern, 3=Modern+Shadows */
     .perPixelFlashlight = 0, /* DERIVED from flashlightMode */
     .flashlightShadows  = 1, /* per-pixel flashlight casts real-time shadows (on by default; only visible when perPixelFlashlight is on) */
@@ -118,6 +118,30 @@ s_PcConfig g_PcConfig = {
     .cutsceneLetterbox   = 1,
     .autoReload          = 2, /* 0 = reload button only, 1 = after a dry fire, 2 = original (also on aim) */
     .ragdoll             = 0,
+    .animSlerp           = 1,
+    .naturalGrip         = 0,
+    .firstPerson         = 0,
+    .worldMesh           = 0,
+    .worldItems          = 0,
+    .alphaToCoverage     = 1,
+    .postAa              = 0,
+    .ssao                = 0,
+    .ssaoStrength        = 0.7f,
+    .ssaoRadius          = 0.6f,
+    .bloom               = 0,
+    .bloomStrength       = 0.5f,
+    .bloomThreshold      = 0.55f,
+    .contactShadows        = 0,
+    .contactShadowStrength = 0.6f,
+    .contactShadowLength   = 0.35f,
+    .ssgi                  = 0,
+    .ssgiStrength          = 0.6f,
+    .charaRigModels        = 0,
+    .worldTexCompress      = 1,
+    .worldMeshBudgetMb     = 768,
+    .worldMeshMaxChunks    = 40,
+    .postHdr               = 0,
+    .postDither            = 0,
     .textSize            = 100.0f,
     .aimAssist           = 1, /* OTS/TPS free-aim aim assist (mouse body-coverage + controller auto-aim) */
     .mouseCursor         = 1, /* mouse controls cursor puzzles + clickable main menu */
@@ -287,6 +311,7 @@ s_PcConfig g_PcConfig = {
     .keyGfxPrev  = "[",
     .keyGfxNext  = "]",
     .keyExitGame = "NONE",
+    .keyFirstPerson = "F7",
 
     .languageCode   = "auto", /* resolved per disc in Pc_LangInit */
     .language       = 0, /* 0=en 1=de 2=fr 3=es 4=it — PAL-disc text language; USA: menu translations on fan-patched discs */
@@ -410,6 +435,7 @@ static const struct { const char* key; size_t off; } s_GlobalBinds[] = {
     { "key_gfx_prev",      offsetof(s_PcConfig, keyGfxPrev)      },
     { "key_gfx_next",      offsetof(s_PcConfig, keyGfxNext)      },
     { "key_exit_game",     offsetof(s_PcConfig, keyExitGame)     },
+    { "key_first_person",  offsetof(s_PcConfig, keyFirstPerson)  },
 };
 
 /* No launcher on these: the game itself starts new players on a preset and
@@ -952,7 +978,7 @@ void PcConfig_Load(const char* path)
         {
             int v = atoi(value);
             if (v < 0) v = 0;
-            if (v > 3) v = 3;
+            if (v > 4) v = 4;
             g_PcConfig.tonemap = v;
         }
         else if (strcmp(key, "flashlight_mode") == 0)
@@ -1309,6 +1335,84 @@ void PcConfig_Load(const char* path)
         else if (strcmp(key, "ragdoll") == 0)
         {
             g_PcConfig.ragdoll = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "natural_grip") == 0)
+            g_PcConfig.naturalGrip = (atoi(value) != 0);
+        else if (strcmp(key, "first_person") == 0)
+            g_PcConfig.firstPerson = (atoi(value) != 0);
+        else if (strcmp(key, "anim_slerp") == 0)
+        {
+            g_PcConfig.animSlerp = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "ssao") == 0)
+            g_PcConfig.ssao = (atoi(value) != 0);
+        else if (strcmp(key, "ssao_strength") == 0)
+        {
+            const float v = (float)atof(value);
+            g_PcConfig.ssaoStrength = (v < 0.0f) ? 0.0f : ((v > 1.0f) ? 1.0f : v);
+        }
+        else if (strcmp(key, "ssao_radius") == 0)
+        {
+            const float v = (float)atof(value);
+            g_PcConfig.ssaoRadius = (v < 0.1f) ? 0.1f : ((v > 2.0f) ? 2.0f : v);
+        }
+        else if (strcmp(key, "bloom") == 0)
+            g_PcConfig.bloom = (atoi(value) != 0);
+        else if (strcmp(key, "bloom_strength") == 0)
+        {
+            const float v = (float)atof(value);
+            g_PcConfig.bloomStrength = (v < 0.0f) ? 0.0f : ((v > 2.0f) ? 2.0f : v);
+        }
+        else if (strcmp(key, "bloom_threshold") == 0)
+        {
+            const float v = (float)atof(value);
+            g_PcConfig.bloomThreshold = (v < 0.0f) ? 0.0f : ((v > 1.0f) ? 1.0f : v);
+        }
+        else if (strcmp(key, "alpha_to_coverage") == 0)
+            g_PcConfig.alphaToCoverage = (atoi(value) != 0);
+        else if (strcmp(key, "post_aa") == 0)
+        {
+            const int v = atoi(value);
+            g_PcConfig.postAa = (v < 0) ? 0 : ((v > 2) ? 2 : v);
+        }
+        else if (strcmp(key, "contact_shadows") == 0)
+            g_PcConfig.contactShadows = (atoi(value) != 0);
+        else if (strcmp(key, "contact_shadow_strength") == 0)
+        {
+            const float v = (float)atof(value);
+            g_PcConfig.contactShadowStrength = (v < 0.0f) ? 0.0f : ((v > 1.0f) ? 1.0f : v);
+        }
+        else if (strcmp(key, "contact_shadow_length") == 0)
+        {
+            const float v = (float)atof(value);
+            g_PcConfig.contactShadowLength = (v < 0.05f) ? 0.05f : ((v > 2.0f) ? 2.0f : v);
+        }
+        else if (strcmp(key, "chara_rig_models") == 0)
+            g_PcConfig.charaRigModels = (atoi(value) != 0);
+        else if (strcmp(key, "world_tex_compress") == 0)
+            g_PcConfig.worldTexCompress = (atoi(value) != 0);
+        else if (strcmp(key, "world_mesh_budget_mb") == 0)
+            g_PcConfig.worldMeshBudgetMb = atoi(value) < 0 ? 0 : atoi(value);
+        else if (strcmp(key, "world_mesh_max_chunks") == 0)
+            g_PcConfig.worldMeshMaxChunks = atoi(value) < 0 ? 0 : atoi(value);
+        else if (strcmp(key, "post_hdr") == 0)
+            g_PcConfig.postHdr = (atoi(value) != 0);
+        else if (strcmp(key, "post_dither") == 0)
+            g_PcConfig.postDither = (atoi(value) != 0);
+        else if (strcmp(key, "ssgi") == 0)
+            g_PcConfig.ssgi = (atoi(value) != 0);
+        else if (strcmp(key, "ssgi_strength") == 0)
+        {
+            const float v = (float)atof(value);
+            g_PcConfig.ssgiStrength = (v < 0.0f) ? 0.0f : ((v > 2.0f) ? 2.0f : v);
+        }
+        else if (strcmp(key, "world_items") == 0)
+        {
+            g_PcConfig.worldItems = (atoi(value) != 0);
+        }
+        else if (strcmp(key, "world_mesh") == 0)
+        {
+            g_PcConfig.worldMesh = (atoi(value) != 0);
         }
         else if (strcmp(key, "text_size") == 0)
         {

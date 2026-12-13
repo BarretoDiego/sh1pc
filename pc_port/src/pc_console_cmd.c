@@ -63,6 +63,7 @@
 #include "pc_credits.h"
 #include "pc_pick.h"
 #include "pc_binds.h"
+#include "control_style.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -579,6 +580,7 @@ static const char* const HELP_LINES[] = {
     " fastforward [0|1] / ff   speed the game up",
     " wireframe [0|1] / notex [0|1]   render debug",
     " god [0|1]      toggle/set damage immunity for Harry",
+    " firstperson / fp   toggle the First Person camera (key_first_person)",
     " invaspect 0|1  inventory item proportions: PSX | square",
     " invscale <pct> inventory item vertical scale (def 125)",
     " invcary <n>    carousel item Y offset (+down)",
@@ -694,6 +696,68 @@ static void push_lines(const char* const* lines, int count)
  * fade-out; Pc_ConsoleFmvUpdate (called every frame from MainLoop) blocks in
  * FMV_Play once the fade lands, then fades back in. */
 static int s_pendingFmvFileIdx = -1;
+
+/* PSYX_CMD_AT="20:GOD 1;GIVE HANDGUN,g5:PAD 200 2" runs console lines once at
+ * the given second after start, or with a g after the first frame of gameplay.
+ * PSYX_PAD_AT's twin: a window without focus never sees typed console input,
+ * and boot time varies too much between runs to aim pad presses by it. */
+void Pc_ConsoleTimedUpdate(void)
+{
+    static const char* spec  = NULL;
+    static int         asked = 0;
+    static int         done  = 0; /* entries already run, in spec order */
+    static double      playT0 = -1.0;
+    const double       now   = SDL_GetTicks() / 1000.0;
+    const char*        p;
+    int                idx = 0;
+
+    if (!asked)
+    {
+        asked = 1;
+        spec  = getenv("PSYX_CMD_AT");
+    }
+    if (spec == NULL)
+        return;
+    if (playT0 < 0.0 && g_GameWork.gameState == GameState_InGame && g_SysWork.sysState == SysState_Gameplay)
+        playT0 = now;
+    for (p = spec; p != NULL && *p != '\0'; idx++)
+    {
+        char         line[160];
+        char*        end;
+        const int    rel = (*p == 'g' || *p == 'G');
+        double       at;
+        int          n  = 0;
+
+        if (rel)
+            p++;
+        at = strtod(p, &end);
+        if (end == p || *end != ':')
+            break;
+        if (rel)
+            at = (playT0 < 0.0) ? 1e30 : playT0 + at;
+        p = end + 1;
+        while (*p != '\0' && *p != ',' && n < (int)sizeof(line) - 1)
+            line[n++] = (char)toupper((unsigned char)*p++);
+        line[n] = '\0';
+        if (*p == ',')
+            p++;
+        if (idx < done || now < at)
+            continue;
+        done = idx + 1;
+        {
+            char* cur = line;
+            while (cur != NULL)
+            {
+                char* semi = strchr(cur, ';');
+                if (semi != NULL)
+                    *semi = '\0';
+                SH_DBG("[CMD_AT] %.1fs: %s", now, cur);
+                Pc_ConsoleExec(cur);
+                cur = semi ? semi + 1 : NULL;
+            }
+        }
+    }
+}
 
 void Pc_ConsoleFmvUpdate(void)
 {
@@ -1853,7 +1917,11 @@ void Pc_ConsoleExec(const char* line)
         extern void Pc_FreeCam_Set(int on);
         extern int  g_DebugCamEnabled;
         int on = (arg[0] == '1') ? 1 : (arg[0] == '0') ? 0 : !g_DebugCamEnabled;
+        extern void Pc_FreeCam_Pose(float x, float y, float z, float yawDeg, float pitchDeg);
+        float pose[5];
         Pc_FreeCam_Set(on);
+        if (on && sscanf(arg, "%*d %f %f %f %f %f", &pose[0], &pose[1], &pose[2], &pose[3], &pose[4]) == 5)
+            Pc_FreeCam_Pose(pose[0], pose[1], pose[2], pose[3], pose[4]);
         cprintf("free camera %s%s", g_DebugCamEnabled ? "ON" : "OFF",
                 g_DebugCamEnabled ? " - mouse look, WASD, Space/C, Shift fast" : "");
     } else if (strcmp(cmd, "TEXTURETOOL") == 0 || strcmp(cmd, "LOCATIONMARKER") == 0) {
@@ -1903,6 +1971,49 @@ void Pc_ConsoleExec(const char* line)
     } else if (strcmp(cmd, "NOCLIP") == 0) {
         g_DebugNoWallCollision = !g_DebugNoWallCollision;
         cprintf("noclip %s", g_DebugNoWallCollision ? "ON" : "OFF");
+    } else if (strcmp(cmd, "PAD") == 0) {
+        /* PAD <hex PSX mask> <seconds>: hold pad buttons (QA, same bits as PSYX_PAD_AT). */
+        extern void PsyX_Pad_HoldButtons(unsigned int mask, double seconds);
+        unsigned int mask = 0;
+        float        secs = 0.2f;
+        sscanf(arg, "%x %f", &mask, &secs);
+        PsyX_Pad_HoldButtons(mask, secs);
+        cprintf("pad hold %04x for %.2fs", mask, secs);
+    } else if (strcmp(cmd, "FIRSTPERSON") == 0 || strcmp(cmd, "FP") == 0) {
+        Pc_ControlStyleToggleFirstPerson();
+    } else if (strcmp(cmd, "FPSLOOK") == 0) {
+        /* Unattended QA has no mouse: aim the alternate-camera view relative to
+         * Harry's body (yaw degrees, + = right; pitch degrees, + = up). */
+        extern s32 g_TpsCamYaw, g_TpsCamPitch;
+        float yd = 0.0f, pd = 0.0f;
+        sscanf(arg, "%f %f", &yd, &pd);
+        g_TpsCamYaw   = Q12_ANGLE_NORM_U(g_SysWork.playerWork.player.rotation.vy +
+                                         (s32)(yd * 4096.0f / 360.0f) + Q12_ANGLE(360.0f));
+        g_TpsCamPitch = (s32)(pd * 4096.0f / 360.0f);
+        cprintf("alt-cam look: yaw %+.0f, pitch %+.0f (relative to body)", yd, pd);
+        {
+            extern VECTOR3 g_TpsCamPos, g_PcFpsHeadLocalDbg;
+            const s_SubCharacter* h = &g_SysWork.playerWork.player;
+            SH_DBG("[FPSLOOK] harry %.2f %.2f %.2f  eye %.2f %.2f %.2f  head %.2f %.2f %.2f",
+                   h->position.vx / 4096.0f, h->position.vy / 4096.0f, h->position.vz / 4096.0f,
+                   g_TpsCamPos.vx / 4096.0f, g_TpsCamPos.vy / 4096.0f, g_TpsCamPos.vz / 4096.0f,
+                   g_PcFpsHeadLocalDbg.vx / 4096.0f, g_PcFpsHeadLocalDbg.vy / 4096.0f,
+                   g_PcFpsHeadLocalDbg.vz / 4096.0f);
+        }
+    } else if (strcmp(cmd, "TP") == 0) {
+        /* Unattended QA (PSYX_CMD_AT) cannot walk Harry to a pickup: "TP x z
+         * [yaw]" in metres and degrees, the map_points.h convention. */
+        float x, z, yaw;
+        int   n = sscanf(arg, "%f %f %f", &x, &z, &yaw);
+        if (n >= 2) {
+            g_SysWork.playerWork.player.position.vx = Q12(x);
+            g_SysWork.playerWork.player.position.vz = Q12(z);
+            if (n == 3)
+                g_SysWork.playerWork.player.rotation.vy = Q12_ANGLE_NORM_U((s32)(yaw * 4096.0f / 360.0f) + Q12_ANGLE(360.0f));
+            cprintf("tp %.2f %.2f", x, z);
+        } else {
+            cprintf("usage: tp x z [yaw]");
+        }
     } else if (strcmp(cmd, "GOD") == 0) {
         extern int g_PcGodMode;
         if (arg[0] == '1') g_PcGodMode = 1;

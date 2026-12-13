@@ -2102,7 +2102,7 @@ void DbgOverlay_Update(void)
         int cur_f3 = ks[SDL_SCANCODE_F3];
         if (cur_f3 && !s_prev_f3 && !ctrlHeld) {
             extern int g_cfg_tonemap;
-            static const char* const s_toneNames[] = { "Off", "Reinhard", "ACES", "Filmic" };
+            static const char* const s_toneNames[] = { "Off", "Reinhard", "ACES", "Filmic", "World filmic" };
             const int count = (int)(sizeof(s_toneNames) / sizeof(s_toneNames[0]));
             g_cfg_tonemap = (g_cfg_tonemap + 1) % count;
             if (g_cfg_tonemap < 0) g_cfg_tonemap = 0;

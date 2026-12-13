@@ -74,6 +74,7 @@ int Pc_QolUpdate_IsOpen(void)
 #include "sh_log.h"
 
 #define QU_RELEASE_BASE "https://github.com/SlickAmogus/sh1pc/releases/download/qol-mods/"
+#define QU_RELEASE_BASE_OLD "https://github.com/SlickAmogus/silent-hill-decomp/releases/download/qol-mods/"
 #define QU_CATALOG_FILE "essential-mods.json"
 #define QU_STATE_FILE   "mods/modmanager.json"
 #define QU_MANIFEST     "mods/deployed.txt"
@@ -1210,9 +1211,22 @@ static volatile int       s_jobPos;      /* QK_APPLY: the mod being worked on */
 static volatile int       s_jobUnpack;   /* its download is done */
 static volatile long long s_dlGot;
 
+/* The published catalog still names the repository's old address, which GitHub
+ * redirects: map it to the current release, and refuse anything else. */
+static int qu_release_url(const char* url, char* out, size_t sz)
+{
+    if (strncmp(url, QU_RELEASE_BASE, strlen(QU_RELEASE_BASE)) == 0)
+        return snprintf(out, sz, "%s", url) < (int)sz;
+    if (strncmp(url, QU_RELEASE_BASE_OLD, strlen(QU_RELEASE_BASE_OLD)) == 0)
+        return snprintf(out, sz, "%s%s", QU_RELEASE_BASE, url + strlen(QU_RELEASE_BASE_OLD)) < (int)sz;
+    return 0;
+}
+
 /* 200 with the file at `path`, else an HTTP status or 0. */
 static int qu_fetch(const char* file, const char* url, const char* path)
 {
+    char real[QU_PATH];
+
     remove(path);
     if (qu_is_dir(QU_TEST_DIR))
     {
@@ -1222,9 +1236,9 @@ static int qu_fetch(const char* file, const char* url, const char* path)
         return PcFile_CopyKeepTime(from, path) ? 200 : 404;
     }
     /* The catalog names its own downloads; only this release is followed. */
-    if (strncmp(url, QU_RELEASE_BASE, strlen(QU_RELEASE_BASE)) != 0)
+    if (!qu_release_url(url, real, sizeof(real)))
         return 0;
-    return Pc_RaHttpDownloadFile(url, path, &s_dlGot);
+    return Pc_RaHttpDownloadFile(real, path, &s_dlGot);
 }
 
 /* A character pack the game has replaced with its Additional Characters
@@ -2268,6 +2282,7 @@ static int qu_zip_is_texture(const char* zipPath)
 int Pc_QolHttpDownload(const char* url, const char* path, volatile long long* got)
 {
     const char* file = strrchr(url, '/');
+    char        real[QU_PATH];
 
     remove(path);
     if (qu_is_dir(QU_TEST_DIR))
@@ -2277,9 +2292,9 @@ int Pc_QolHttpDownload(const char* url, const char* path, volatile long long* go
         snprintf(from, sizeof(from), QU_TEST_DIR "/%s", file ? file + 1 : url);
         return PcFile_CopyKeepTime(from, path) ? 200 : 404;
     }
-    if (strncmp(url, QU_RELEASE_BASE, strlen(QU_RELEASE_BASE)) != 0)
+    if (!qu_release_url(url, real, sizeof(real)))
         return 0;
-    return Pc_RaHttpDownloadFile(url, path, got);
+    return Pc_RaHttpDownloadFile(real, path, got);
 }
 
 /* zipPath is the downloaded catalog zip; it is consumed either way. */
